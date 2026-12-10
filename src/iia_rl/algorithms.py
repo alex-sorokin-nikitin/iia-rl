@@ -2,7 +2,7 @@ import gymnasium as gym
 import numpy as np
 import torch
 from torch import nn
-from torch.distributions import Categorical, Normal
+from torch.distributions import Categorical, Distribution, Normal
 from tqdm import tqdm, trange
 
 
@@ -818,3 +818,78 @@ class VecPPO:
         self.critic.load_state_dict(ckpt["critic"])
         if ckpt["log_std"] is not None:
             self.log_std.data.copy_(ckpt["log_std"].to(self.device))
+
+
+def create_mlp(in_dim: int, hidden_dim: tuple[int, int], out_dim: int) -> nn.Sequential:
+    layers = [nn.Linear(in_dim, hidden_dim[1])]
+    for _ in range(hidden_dim[0]):
+        layers += [nn.Linear(hidden_dim[1], hidden_dim[1]), nn.Tanh()]
+    layers.append(nn.Linear(hidden_dim[1], out_dim))
+    return nn.Sequential(*layers)
+
+
+class PPOTest:
+    def __init__(self, env: gym.vector.VectorEnv, **kwargs):
+        self.env = env
+        self.device = torch.device(
+            kwargs.get("device", "cuda" if torch.cuda.is_available() else "cpu")
+        )
+
+        total_observation_dim = int(np.prod(self.env.single_observation_space))
+        total_action_dim = int(np.prod(self.env.single_action_space))
+
+        self.policy_net = create_mlp(
+            total_observation_dim,
+            (256, 256),
+            total_action_dim,
+        ).to(self.device)
+        self.value_net = create_mlp(total_observation_dim, (256, 256), 1).to(
+            self.device
+        )
+        self.log_std = nn.Parameter(
+            kwargs.get("initial_std", -1.5)
+            * torch.ones(total_action_dim, dtype=torch.float32, device=self.device)
+        )
+
+        self.optimizer = torch.optim.Adam(
+            self.policy_net.parameters() + self.value_net.parameters() + [self.log_std],
+            lr=kwargs.get("learning_rate", 0.003),
+        )
+
+        self.discount_rate: float = kwargs.get("discount_rate", 0.99)
+        self.gae_lambda: float = kwargs.get("gae_lambda", 0.95)
+        self.n_steps: int = kwargs.get("n_steps", 100)
+        self.clip_coef: float = kwargs.get("clip_coef", 0.2)
+
+    def train(self, total_timesteps: int):
+        observation, _ = self.env.reset()
+        n_updates = total_timesteps // (self.env.num_envs * self.n_steps)
+        for update in range(n_updates):
+            for step in range(self.n_steps):
+                observation_tensor = self._tensorize_observation(observation)
+                with torch.no_grad():
+                    distribution = self._get_distribution(observation_tensor)
+                    action_tensor = distribution.sample()
+                    log_probs = self._get_log_probs(distribution, action_tensor)
+                    values = self.value_net(observation_tensor)
+
+                action = action_tensor.cpu().numpy()
+                observation, reward, terminated, truncated, _ = self.env.step(action)
+
+            self.update()
+
+    def update(self):
+        pass
+
+    def _get_distribution(self, observation: torch.Tensor):
+        return Normal(loc=self.policy_net(observation), scale=self.log_std.exp())
+
+    def _get_log_probs(self, distribution: Distribution, action: torch.Tensor):
+        return distribution.log_prob(action).sum(-1)
+
+    def _tensorize_observation(self, observation) -> torch.Tensor:
+        return torch.tensor(
+            np.array(observation, dtype=np.float32).reshape(self.env.num_envs, -1),
+            dtype=torch.float32,
+            device=self.device,
+        )

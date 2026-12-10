@@ -1,18 +1,31 @@
 import gymnasium as gym
+from stable_baselines3 import SAC
+from stable_baselines3.common.vec_env import SubprocVecEnv
 
-from iia_rl.algorithms import VecPPO
 
-env = gym.make_vec(
-    "Humanoid-v5",
-    num_envs=16,
-    vectorization_mode=gym.VectorizeMode.SYNC,
-    vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
-)
+def make_env(rank):
+    return lambda: gym.make(
+        "Humanoid-v5", exclude_current_positions_from_observation=False
+    )
 
-model = VecPPO(env, device="cuda", n_steps=512, batch_size=2048, lr=0.00001)
 
-model.train(total_timesteps=10_000_000)
+def main():
+    env = SubprocVecEnv([make_env(i) for i in range(11)])
 
-model.save("config/ppo_vec.zip")
+    model = SAC(
+        policy="MlpPolicy",
+        env=env,
+        gradient_steps=-1,
+        device="cuda",
+        seed=2026,
+    )
 
-env.close()
+    model.learn(total_timesteps=10**6, progress_bar=True)
+
+    model.save("config/sac.zip")
+
+    env.close()
+
+
+if __name__ == "__main__":
+    main()
