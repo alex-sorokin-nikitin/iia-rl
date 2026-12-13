@@ -1,20 +1,25 @@
 import gymnasium as gym
-from stable_baselines3 import SAC
+import numpy as np
 
-env = gym.make(
+from iia_rl.algorithms import PPO
+
+env = gym.make_vec(
     "Humanoid-v5",
-    exclude_current_positions_from_observation=False,
+    num_envs=1,
+    vectorization_mode=gym.VectorizeMode.SYNC,
+    vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
     render_mode="human",
 )
 
-model = SAC.load(path="config/sac.zip", env=env)
+model = PPO(env, steps_per_rollout=1024)
+model.load(path="config/ppo.zip")
 
-obs, _ = env.reset(seed=2026)
+obs, _ = env.reset()
 done = False
 
 while not done:
-    action, _ = model.predict(obs, deterministic=True)
-    new_obs, reward, terminated, truncated, _ = env.step(action)
+    action = model.act(obs, deterministic=True)
+    new_obs, reward, terminated, truncated, _ = env.step(np.asarray([action]))
     done = terminated or truncated
     obs = new_obs
 
