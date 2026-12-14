@@ -1,8 +1,9 @@
+import os
+
 import gymnasium as gym
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-import os
 
 from iia_rl.algorithms import PPO
 
@@ -95,7 +96,8 @@ def plot_grid(scores: np.ndarray) -> None:
 
 if __name__ == "__main__":
     scores = np.zeros(
-        (len(LEARNING_RATES), len(CLIP_COEFFICIENTS)), dtype=np.float32,
+        (len(LEARNING_RATES), len(CLIP_COEFFICIENTS)),
+        dtype=np.float32,
     )
     total_runs = scores.size * RUNS_PER_GRID_CELL
     completed_runs = 0

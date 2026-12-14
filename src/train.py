@@ -1,6 +1,6 @@
 import gymnasium as gym
 
-from iia_rl.algorithms import PPO
+from iia_rl.algorithms import A2C
 
 
 def main():
@@ -11,11 +11,11 @@ def main():
         vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
     )
 
-    model = PPO(env, hidden_layer_sizes=(256, 256), steps_per_rollout=1024)
+    model = A2C(env, hidden_layer_sizes=(256, 256), steps_per_rollout=1024)
 
     model.train(total_timesteps=10**8)
 
-    model.save("config/ppo.zip")
+    model.save("config/a2c.zip")
 
     env.close()
 
