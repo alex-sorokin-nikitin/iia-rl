@@ -6,12 +6,12 @@ from iia_rl.algorithms import PPO
 def main():
     env = gym.make_vec(
         "Humanoid-v5",
-        num_envs=8,
+        num_envs=16,
         vectorization_mode=gym.VectorizeMode.ASYNC,
         vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
     )
 
-    model = PPO(env, hidden_layer_sizes=(256, 256))
+    model = PPO(env, hidden_layer_sizes=(256, 256), steps_per_rollout=1024)
 
     model.train(total_timesteps=10**8)
 

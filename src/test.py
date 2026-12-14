@@ -11,10 +11,10 @@ env = gym.make_vec(
     render_mode="human",
 )
 
-model = PPO(env, steps_per_rollout=1024)
+model = PPO(env, steps_per_rollout=1024, hidden_layer_sizes=(256, 256))
 model.load(path="config/ppo.zip")
 
-obs, _ = env.reset()
+obs, _ = env.reset(seed=1)
 done = False
 
 while not done:
