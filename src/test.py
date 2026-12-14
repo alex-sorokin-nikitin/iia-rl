@@ -14,7 +14,7 @@ env = gym.make_vec(
 model = PPO(env, steps_per_rollout=1024, hidden_layer_sizes=(256, 256))
 model.load(path="config/ppo.zip")
 
-obs, _ = env.reset(seed=1)
+obs, _ = env.reset(seed=111)
 done = False
 
 while not done:

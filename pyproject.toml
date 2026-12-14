@@ -20,6 +20,7 @@ torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
 [tool.pixi.tasks]
 train = "python src/train.py"
 test = "python src/test.py"
+barrido = "python src/barrido.py"
 
 [tool.pixi.dependencies]
 python = "3.12.*"

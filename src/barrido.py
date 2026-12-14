@@ -2,15 +2,18 @@ import gymnasium as gym
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+import os
 
 from iia_rl.algorithms import PPO
+
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ------------------------------------------------------------------ settings
 ENVIRONMENT_ID = "Humanoid-v5"  # swap for "Humanoid-v5" if you have the compute budget
 NUMBER_OF_ENVIRONMENTS = 16
-STEPS_PER_ROLLOUT = 1024
+STEPS_PER_ROLLOUT = 512
 MINIBATCH_SIZE = 256
-TOTAL_TIMESTEPS = 10**4
+TOTAL_TIMESTEPS = 10**5
 RUNS_PER_GRID_CELL = 1  # increase to average over several random initializations
 FINAL_UPDATES_TO_AVERAGE = 5  # score = mean return over the last few updates
 
@@ -18,7 +21,7 @@ FINAL_UPDATES_TO_AVERAGE = 5  # score = mean return over the last few updates
 LEARNING_RATES = [1e-4, 3e-4, 1e-3, 3e-3, 1e-2]
 CLIP_COEFFICIENTS = [0.05, 0.1, 0.2, 0.3, 0.4]
 
-OUTPUT_IMAGE_PATH = "results/hyperparameter_scan.png"
+OUTPUT_IMAGE_PATH = "results/hyperparameter_plot.png"
 OUTPUT_RESULTS_PATH = "results/hyperparameter_scan.npy"
 
 
@@ -91,8 +94,8 @@ def plot_grid(scores: np.ndarray) -> None:
 
 
 if __name__ == "__main__":
-    scores = np.full(
-        (len(LEARNING_RATES), len(CLIP_COEFFICIENTS)), np.nan, dtype=np.float32
+    scores = np.zeros(
+        (len(LEARNING_RATES), len(CLIP_COEFFICIENTS)), dtype=np.float32,
     )
     total_runs = scores.size * RUNS_PER_GRID_CELL
     completed_runs = 0

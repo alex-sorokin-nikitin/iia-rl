@@ -9,7 +9,7 @@ from tqdm import tqdm
 def multilayer_perceptron(
     input_dimension: int,
     output_dimension: int,
-    hidden_layer_sizes: tuple[int, ...] = (64, 64),
+    hidden_layer_sizes: tuple[int, ...] = (256, 256),
 ) -> nn.Sequential:
     layers = []
     previous_layer_size = input_dimension
@@ -363,8 +363,8 @@ class PPO:
     # ------------------------------------------------------------------ train
     def train(self, total_timesteps: int, recent_episodes_window: int = 20):
         number_of_updates = total_timesteps // self.transitions_per_update
-        mean_episode_return_per_update = np.full(
-            number_of_updates, np.nan, dtype=np.float32
+        mean_episode_return_per_update = np.zeros(
+            number_of_updates, dtype=np.float32
         )
         # ring buffer of the most recent finished-episode returns
         recent_episode_returns = np.zeros(recent_episodes_window, dtype=np.float32)
