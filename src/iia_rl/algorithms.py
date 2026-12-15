@@ -1,8 +1,11 @@
+import copy
+
 import gymnasium as gym
 import numpy as np
 import torch
 from torch import nn
 from torch.distributions import Categorical, Normal
+from torch.nn import functional
 from tqdm import tqdm
 
 
@@ -804,3 +807,440 @@ class A2C:
             self.log_standard_deviation.data.copy_(
                 checkpoint["log_standard_deviation"].to(self.device)
             )
+
+
+# The actor predicts a log standard deviation; clamping it keeps the policy numerically stable.
+MINIMUM_LOG_STANDARD_DEVIATION = -20.0
+MAXIMUM_LOG_STANDARD_DEVIATION = 2.0
+
+
+class SAC:
+    """Soft Actor-Critic with automatic entropy tuning, on a vectorized environment.
+
+    `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset
+    (use `make_vectorized_environment`) and must have a continuous (Box) action space.
+
+    The policy outputs a tanh-squashed Gaussian, so actions are always inside the
+    environment's bounds. Two critics plus two slowly-moving target critics reduce
+    Q-value overestimation. The entropy temperature is learned automatically (target
+    entropy = -action_dimension), so it needs no hyperparameter.
+
+    All transitions live in a replay buffer that is preallocated once on the device.
+    After every step of the vectorized environment, `number_of_environments` gradient
+    updates are made, i.e. one update per collected transition.
+    """
+
+    def __init__(
+        self,
+        environment: gym.vector.VectorEnv,
+        discount_factor: float = 0.99,
+        learning_rate: float = 3e-4,
+        replay_buffer_size: int = 1_000_000,
+        minibatch_size: int = 256,
+        soft_update_coefficient: float = 0.005,
+        random_exploration_steps: int = 5_000,
+        hidden_layer_sizes: tuple[int, ...] = (256, 256),
+        device: str | None = None,
+    ):
+        # With SAME_STEP autoreset, an environment that finishes an episode is reset
+        # immediately inside the same step() call, and the last observation of the
+        # finished episode is returned in info["final_obs"]. The rollout code relies on this.
+        autoreset_mode_enum = getattr(gym.vector, "AutoresetMode", None)
+        autoreset_mode = environment.metadata.get("autoreset_mode")
+        if autoreset_mode_enum is None or autoreset_mode not in (
+            autoreset_mode_enum.SAME_STEP,
+            "SameStep",
+        ):
+            raise ValueError(
+                "SAC needs a vector env with SAME_STEP autoreset (gymnasium >= 1.1). "
+                "Create it with make_vectorized_environment(...)."
+            )
+        action_space = environment.single_action_space
+        if not isinstance(action_space, gym.spaces.Box):
+            raise TypeError(
+                "This SAC implementation only supports continuous (Box) action spaces."
+            )
+
+        self.environment = environment
+        self.number_of_environments = environment.num_envs
+        self.discount_factor = discount_factor
+        self.replay_buffer_size = replay_buffer_size
+        self.minibatch_size = minibatch_size
+        self.soft_update_coefficient = soft_update_coefficient
+        self.random_exploration_steps = random_exploration_steps
+        self.device = torch.device(
+            device or ("cuda" if torch.cuda.is_available() else "cpu")
+        )
+
+        observation_dimension = int(np.prod(environment.single_observation_space.shape))
+        action_dimension = int(np.prod(action_space.shape))
+
+        # The policy works in the normalized range [-1, 1]; these map it to the real bounds.
+        # environment_action = center + scale * normalized_action
+        self.action_center = (action_space.high + action_space.low) / 2.0
+        self.action_scale = (action_space.high - action_space.low) / 2.0
+
+        # ---- networks
+        # The actor outputs the mean and the log standard deviation of the Gaussian
+        # (hence 2 * action_dimension outputs) before the tanh squashing.
+        self.actor_network = multilayer_perceptron(
+            observation_dimension, 2 * action_dimension, hidden_layer_sizes
+        ).to(self.device)
+        # Two independent critics Q1(s, a) and Q2(s, a); taking the minimum of the two
+        # counters the tendency of Q-learning to overestimate values.
+        self.critic_networks = nn.ModuleList(
+            [
+                multilayer_perceptron(
+                    observation_dimension + action_dimension, 1, hidden_layer_sizes
+                )
+                for _ in range(2)
+            ]
+        ).to(self.device)
+        # Target critics: slow-moving copies of the critics, used to build stable learning targets.
+        # They are never trained by gradient descent, only updated by the soft update.
+        self.target_critic_networks = copy.deepcopy(self.critic_networks)
+        for target_parameter in self.target_critic_networks.parameters():
+            target_parameter.requires_grad_(False)
+        self.critic_parameters = list(self.critic_networks.parameters())
+        self.target_critic_parameters = list(self.target_critic_networks.parameters())
+
+        # Entropy temperature, learned in log space so that it always stays positive.
+        # The target entropy is the usual heuristic: minus the number of action dimensions.
+        self.log_temperature = torch.zeros((), device=self.device, requires_grad=True)
+        self.target_entropy = -float(action_dimension)
+
+        # One optimizer per group of parameters, each updated only by its own loss.
+        self.actor_optimizer = torch.optim.Adam(
+            self.actor_network.parameters(), lr=learning_rate
+        )
+        self.critic_optimizer = torch.optim.Adam(
+            self.critic_parameters, lr=learning_rate
+        )
+        self.temperature_optimizer = torch.optim.Adam(
+            [self.log_temperature], lr=learning_rate
+        )
+
+        # ---- preallocated replay buffer, one row per stored transition
+        float32_tensor_options = {"dtype": torch.float32, "device": self.device}
+        self.observation_buffer = torch.zeros(
+            (replay_buffer_size, observation_dimension), **float32_tensor_options
+        )
+        self.action_buffer = torch.zeros(
+            (replay_buffer_size, action_dimension), **float32_tensor_options
+        )
+        self.reward_buffer = torch.zeros(replay_buffer_size, **float32_tensor_options)
+        self.next_observation_buffer = torch.zeros(
+            (replay_buffer_size, observation_dimension), **float32_tensor_options
+        )
+        # 1.0 only when the episode really ended (a time-limit truncation is NOT a termination).
+        self.termination_buffer = torch.zeros(
+            replay_buffer_size, **float32_tensor_options
+        )
+        # The buffer is circular: once it is full, the oldest transitions are overwritten.
+        self.replay_write_position = 0
+        self.replay_size = 0
+        # Offsets used to compute the rows that one vectorized step writes to.
+        self.environment_offsets = torch.arange(
+            self.number_of_environments, device=self.device
+        )
+        # Preallocated storage for the random indices of every sampled minibatch.
+        self.sampled_indices_buffer = torch.zeros(
+            minibatch_size, dtype=torch.long, device=self.device
+        )
+
+    # ------------------------------------------------------------------ utils
+    def _observations_to_tensor(self, observations) -> torch.Tensor:
+        """(number_of_environments, *observation_shape) numpy -> (number_of_environments, observation_dimension) tensor."""
+        return torch.as_tensor(
+            np.asarray(observations, dtype=np.float32).reshape(
+                self.number_of_environments, -1
+            ),
+            device=self.device,
+        )
+
+    def _sample_actions(self, observations: torch.Tensor):
+        """Sample normalized actions in [-1, 1] and their log-probabilities.
+
+        Uses the reparameterization trick (rsample), so gradients flow from the
+        actions back into the actor network.
+        """
+        mean, log_standard_deviation = self.actor_network(observations).chunk(2, dim=-1)
+        log_standard_deviation = log_standard_deviation.clamp(
+            MINIMUM_LOG_STANDARD_DEVIATION, MAXIMUM_LOG_STANDARD_DEVIATION
+        )
+        distribution = Normal(mean, log_standard_deviation.exp())
+
+        # Sample an unbounded Gaussian value, then squash it into [-1, 1] with tanh.
+        unsquashed_actions = distribution.rsample()
+        actions = torch.tanh(unsquashed_actions)
+
+        # Change of variables: squashing with tanh changes the density, so the log-probability
+        # needs the correction  - log(1 - tanh(u)^2).  The expression below is the
+        # numerically stable form of that term.
+        log_probabilities = distribution.log_prob(unsquashed_actions).sum(-1)
+        log_probabilities -= (
+            2.0
+            * (
+                np.log(2.0)
+                - unsquashed_actions
+                - functional.softplus(-2.0 * unsquashed_actions)
+            )
+        ).sum(-1)
+        return actions, log_probabilities
+
+    def _critic_values(self, critic_networks, observations, actions):
+        # Both critics see the same (observation, action) pair and each returns one Q-value.
+        critic_input = torch.cat([observations, actions], dim=-1)
+        return tuple(network(critic_input).squeeze(-1) for network in critic_networks)
+
+    def act(self, observation, deterministic: bool = False):
+        """Pick an action for a single (non-vectorized) observation, in the environment's bounds."""
+        with torch.no_grad():
+            observation_tensor = torch.as_tensor(
+                np.asarray(observation, dtype=np.float32).reshape(1, -1),
+                device=self.device,
+            )
+            if deterministic:
+                # Greedy action: squash the mean of the Gaussian, no sampling noise.
+                mean, _ = self.actor_network(observation_tensor).chunk(2, dim=-1)
+                normalized_action = torch.tanh(mean)
+            else:
+                normalized_action, _ = self._sample_actions(observation_tensor)
+        return (
+            self.action_center + self.action_scale * normalized_action[0].cpu().numpy()
+        )
+
+    # ----------------------------------------------------------- replay buffer
+    def _store_transitions(
+        self, observations, actions, rewards, next_observations, terminations
+    ):
+        """Write one transition per environment into the circular replay buffer."""
+        write_indices = (
+            self.replay_write_position + self.environment_offsets
+        ) % self.replay_buffer_size
+        self.observation_buffer[write_indices] = observations
+        self.action_buffer[write_indices] = actions
+        self.reward_buffer[write_indices] = rewards
+        self.next_observation_buffer[write_indices] = next_observations
+        self.termination_buffer[write_indices] = terminations
+
+        self.replay_write_position = (
+            self.replay_write_position + self.number_of_environments
+        ) % self.replay_buffer_size
+        self.replay_size = min(
+            self.replay_size + self.number_of_environments, self.replay_buffer_size
+        )
+
+    # ----------------------------------------------------------------- update
+    def _update_networks(self):
+        # Draw a random minibatch of past transitions (uniformly, with replacement).
+        self.sampled_indices_buffer.random_(0, self.replay_size)
+        indices = self.sampled_indices_buffer
+        observations = self.observation_buffer[indices]
+        actions = self.action_buffer[indices]
+        rewards = self.reward_buffer[indices]
+        next_observations = self.next_observation_buffer[indices]
+        terminations = self.termination_buffer[indices]
+
+        # The entropy temperature is treated as a constant inside the critic and actor losses.
+        temperature = self.log_temperature.exp().detach()
+
+        # ---- 1) critic update
+        with torch.no_grad():
+            # Soft Bellman target: reward + discount * (min target Q of the next state
+            # - temperature * log-probability), where the next action is sampled from the
+            # CURRENT policy. Subtracting temperature * log_prob adds the entropy bonus.
+            next_actions, next_log_probabilities = self._sample_actions(
+                next_observations
+            )
+            first_target_value, second_target_value = self._critic_values(
+                self.target_critic_networks, next_observations, next_actions
+            )
+            soft_next_values = (
+                torch.min(first_target_value, second_target_value)
+                - temperature * next_log_probabilities
+            )
+            # (1 - termination) removes the future term when the episode really ended.
+            # A truncated episode keeps it: the agent could have continued collecting reward.
+            bellman_targets = (
+                rewards + self.discount_factor * (1.0 - terminations) * soft_next_values
+            )
+
+        first_value, second_value = self._critic_values(
+            self.critic_networks, observations, actions
+        )
+        critic_loss = functional.mse_loss(
+            first_value, bellman_targets
+        ) + functional.mse_loss(second_value, bellman_targets)
+        self.critic_optimizer.zero_grad()
+        critic_loss.backward()
+        self.critic_optimizer.step()
+
+        # ---- 2) actor update
+        # Sample fresh actions from the current policy (with gradients) and evaluate them with the
+        # critics. The actor wants actions with a high Q-value AND high entropy (low log-probability).
+        new_actions, new_log_probabilities = self._sample_actions(observations)
+        first_new_value, second_new_value = self._critic_values(
+            self.critic_networks, observations, new_actions
+        )
+        actor_loss = (
+            temperature * new_log_probabilities
+            - torch.min(first_new_value, second_new_value)
+        ).mean()
+        # Only the actor optimizer steps here. The gradients this backward pass leaves in the
+        # critics are discarded by critic_optimizer.zero_grad() at the next critic update.
+        self.actor_optimizer.zero_grad()
+        actor_loss.backward()
+        self.actor_optimizer.step()
+
+        # ---- 3) temperature update
+        # Raise the temperature when the policy's entropy is below the target (log-probability
+        # too high), and lower it when the entropy is above the target.
+        temperature_loss = -(
+            self.log_temperature
+            * (new_log_probabilities.detach() + self.target_entropy)
+        ).mean()
+        self.temperature_optimizer.zero_grad()
+        temperature_loss.backward()
+        self.temperature_optimizer.step()
+
+        # ---- 4) soft update of the target critics:  target <- (1 - tau) * target + tau * critic
+        with torch.no_grad():
+            for target_parameter, parameter in zip(
+                self.target_critic_parameters, self.critic_parameters
+            ):
+                target_parameter.lerp_(parameter, self.soft_update_coefficient)
+
+        # Returned as detached tensors; they are only converted to Python numbers when logged.
+        return critic_loss.detach(), actor_loss.detach(), temperature
+
+    # ------------------------------------------------------------------ train
+    def train(self, total_timesteps: int, recent_episodes_window: int = 20):
+        number_of_iterations = total_timesteps // self.number_of_environments
+        action_dimension = self.action_buffer.shape[1]
+
+        # Preallocated logging storage: one slot per vectorized step, plus a ring buffer
+        # holding the returns of the most recently finished episodes.
+        mean_episode_return_per_step = np.full(
+            number_of_iterations, np.nan, dtype=np.float32
+        )
+        recent_episode_returns = np.zeros(recent_episodes_window, dtype=np.float32)
+        running_episode_returns = np.zeros(
+            self.number_of_environments, dtype=np.float32
+        )
+        number_of_finished_episodes = 0
+        collected_transitions = 0
+        critic_loss = actor_loss = temperature = torch.zeros(())
+
+        observations, _ = self.environment.reset()
+        progress_bar = tqdm(
+            total=number_of_iterations * self.number_of_environments,
+            desc="Training",
+            unit="step",
+        )
+        for iteration in range(number_of_iterations):
+            observation_tensor = self._observations_to_tensor(observations)
+
+            # 1) choose actions in the normalized range [-1, 1]
+            if collected_transitions < self.random_exploration_steps:
+                # Warm-up: uniformly random actions fill the replay buffer with diverse data
+                # before the (still untrained) policy is used.
+                normalized_actions = (
+                    torch.rand(
+                        (self.number_of_environments, action_dimension),
+                        device=self.device,
+                    )
+                    * 2.0
+                    - 1.0
+                )
+            else:
+                with torch.no_grad():
+                    normalized_actions, _ = self._sample_actions(observation_tensor)
+
+            # 2) step all environments; the actions are rescaled to the environment's real bounds
+            environment_actions = (
+                self.action_center
+                + self.action_scale * normalized_actions.cpu().numpy()
+            )
+            new_observations, rewards, terminated, truncated, info = (
+                self.environment.step(environment_actions)
+            )
+            rewards = np.asarray(rewards, dtype=np.float32)
+            episode_finished = np.logical_or(terminated, truncated)
+
+            # 3) build the "next observation" of every transition. np.array makes a copy, so
+            # editing it does not touch the observations the policy sees on the next step.
+            # For an environment that just finished, the new observation already belongs to the
+            # NEXT episode (autoreset), so the true next observation is info["final_obs"].
+            next_observations = np.array(new_observations, dtype=np.float32).reshape(
+                self.number_of_environments, -1
+            )
+            for environment_index in np.flatnonzero(episode_finished):
+                next_observations[environment_index] = np.asarray(
+                    info["final_obs"][environment_index], dtype=np.float32
+                ).reshape(-1)
+
+            # 4) store the transitions. Only a real termination zeroes the future value;
+            # truncation (time limit) keeps bootstrapping.
+            self._store_transitions(
+                observation_tensor,
+                normalized_actions,
+                torch.as_tensor(rewards, device=self.device),
+                torch.as_tensor(next_observations, device=self.device),
+                torch.as_tensor(terminated, dtype=torch.float32, device=self.device),
+            )
+            observations = new_observations
+            collected_transitions += self.number_of_environments
+
+            # 5) log the return of every episode that just finished, using the ring buffer
+            running_episode_returns += rewards
+            for environment_index in np.flatnonzero(episode_finished):
+                recent_episode_returns[
+                    number_of_finished_episodes % recent_episodes_window
+                ] = running_episode_returns[environment_index]
+                number_of_finished_episodes += 1
+                running_episode_returns[environment_index] = 0.0
+
+            # 6) learn: one gradient update per collected transition, once the warm-up is over
+            # and the buffer holds at least one full minibatch
+            if (
+                collected_transitions >= self.random_exploration_steps
+                and self.replay_size >= self.minibatch_size
+            ):
+                for _ in range(self.number_of_environments):
+                    critic_loss, actor_loss, temperature = self._update_networks()
+
+            if number_of_finished_episodes > 0:
+                mean_episode_return_per_step[iteration] = recent_episode_returns[
+                    : min(number_of_finished_episodes, recent_episodes_window)
+                ].mean()
+            progress_bar.update(self.number_of_environments)
+            # Converting the losses to Python numbers forces a GPU sync, so do it only occasionally.
+            if iteration % 100 == 0:
+                progress_bar.set_postfix(
+                    average_return=f"{mean_episode_return_per_step[iteration]:.1f}",
+                    critic_loss=f"{critic_loss.item():.3f}",
+                    actor_loss=f"{actor_loss.item():.3f}",
+                    temperature=f"{temperature.item():.3f}",
+                )
+        progress_bar.close()
+        return mean_episode_return_per_step
+
+    # --------------------------------------------------------------- save/load
+    def save(self, path):
+        torch.save(
+            {
+                "actor": self.actor_network.state_dict(),
+                "critics": self.critic_networks.state_dict(),
+                "target_critics": self.target_critic_networks.state_dict(),
+                "log_temperature": self.log_temperature.detach().cpu(),
+            },
+            path,
+        )
+
+    def load(self, path):
+        checkpoint = torch.load(path, map_location=self.device)
+        self.actor_network.load_state_dict(checkpoint["actor"])
+        self.critic_networks.load_state_dict(checkpoint["critics"])
+        self.target_critic_networks.load_state_dict(checkpoint["target_critics"])
+        self.log_temperature.data.copy_(checkpoint["log_temperature"].to(self.device))
