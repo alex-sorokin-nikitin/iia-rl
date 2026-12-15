@@ -10,7 +10,7 @@ from iia_rl.algorithms import PPO
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ------------------------------------------------------------------ settings
-ENVIRONMENT_ID = "Humanoid-v5"  # swap for "Humanoid-v5" if you have the compute budget
+ENVIRONMENT_ID = "Humanoid-v5"
 NUMBER_OF_ENVIRONMENTS = 16
 STEPS_PER_ROLLOUT = 512
 MINIBATCH_SIZE = 256

@@ -17,12 +17,23 @@ platforms = ['win-64']
 iia_rl = { path = ".", editable = true }
 torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
 
-[tool.pixi.tasks]
-train = "python src/train.py"
-test = "python src/test.py"
-barrido-ppo = "python src/barrido.py"
-barrido-a2c = "python src/barrido_a2c.py"
-barrido-sac = "python src/barrido_sac.py"
+[tool.pixi.tasks.train]
+cmd = "python src/train_{{ file }}.py"
+args = [
+    { arg = "file", choices = ["a2c", "ppo", "sac"] }
+]
+
+[tool.pixi.tasks.test]
+cmd = "python src/test_{{ file }}.py"
+args = [
+    { arg = "file", choices = ["a2c", "ppo", "sac"] }
+]
+
+[tool.pixi.tasks.hpscan]
+cmd = "python src/hpscan_{{ file }}.py"
+args = [
+    { arg = "file", choices = ["a2c", "ppo", "sac"] }
+]
 
 [tool.pixi.dependencies]
 python = "3.12.*"

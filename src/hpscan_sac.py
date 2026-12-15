@@ -10,9 +10,7 @@ from iia_rl.algorithms import SAC
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ------------------------------------------------------------------ settings
-ENVIRONMENT_ID = (
-    "Humanoid-v5"  # SAC needs a continuous action space (CartPole will not work)
-)
+ENVIRONMENT_ID = "Humanoid-v5"
 NUMBER_OF_ENVIRONMENTS = 16
 TOTAL_TIMESTEPS = 20_000  # same environment-step budget for every grid cell
 REPLAY_BUFFER_SIZE = 50_000
