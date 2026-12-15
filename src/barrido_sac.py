@@ -1,9 +1,13 @@
+import os
+
 import gymnasium as gym
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
 from iia_rl.algorithms import SAC
+
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ------------------------------------------------------------------ settings
 ENVIRONMENT_ID = (

@@ -22,6 +22,7 @@ train = "python src/train.py"
 test = "python src/test.py"
 barrido-ppo = "python src/barrido.py"
 barrido-a2c = "python src/barrido_a2c.py"
+barrido-sac = "python src/barrido_sac.py"
 
 [tool.pixi.dependencies]
 python = "3.12.*"
