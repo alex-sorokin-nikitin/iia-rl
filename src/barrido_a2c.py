@@ -10,10 +10,10 @@ from iia_rl.algorithms import A2C
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ------------------------------------------------------------------ settings
-ENVIRONMENT_ID = "CartPole-v1"  # swap for "Humanoid-v5" if you have the compute budget
+ENVIRONMENT_ID = "Ant-v5"  # swap for "Humanoid-v5" if you have the compute budget
 NUMBER_OF_ENVIRONMENTS = 16
-TOTAL_TIMESTEPS = 10**4  # same environment-step budget for every grid cell
-RUNS_PER_GRID_CELL = 1  # increase to average over several random initializations
+TOTAL_TIMESTEPS = 5*10**4  # same environment-step budget for every grid cell
+RUNS_PER_GRID_CELL = 3  # increase to average over several random initializations
 # Score = mean return over the last fraction of the updates. A fraction (not a fixed
 # number of updates) keeps the comparison fair, because steps_per_rollout changes how
 # many updates fit into the same TOTAL_TIMESTEPS.
@@ -44,6 +44,7 @@ def run_single_training(
         environment,
         learning_rate=learning_rate,
         steps_per_rollout=steps_per_rollout,
+        hidden_layer_sizes=(64, 64),
     )
     mean_episode_return_per_update = model.train(total_timesteps=TOTAL_TIMESTEPS)
     environment.close()
