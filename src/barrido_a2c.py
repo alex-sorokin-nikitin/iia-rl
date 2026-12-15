@@ -10,9 +10,9 @@ from iia_rl.algorithms import A2C
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ------------------------------------------------------------------ settings
-ENVIRONMENT_ID = "Ant-v5"  # swap for "Humanoid-v5" if you have the compute budget
+ENVIRONMENT_ID = "InvertedDoublePendulum-v5"
 NUMBER_OF_ENVIRONMENTS = 16
-TOTAL_TIMESTEPS = 5*10**4  # same environment-step budget for every grid cell
+TOTAL_TIMESTEPS = 10**5  # same environment-step budget for every grid cell
 RUNS_PER_GRID_CELL = 3  # increase to average over several random initializations
 # Score = mean return over the last fraction of the updates. A fraction (not a fixed
 # number of updates) keeps the comparison fair, because steps_per_rollout changes how
@@ -23,8 +23,8 @@ FINAL_FRACTION_OF_UPDATES_TO_AVERAGE = 0.1
 LEARNING_RATES = [1e-4, 3e-4, 7e-4, 2e-3, 5e-3]
 STEPS_PER_ROLLOUT_VALUES = [4, 8, 16, 32, 64]
 
-OUTPUT_IMAGE_PATH = "a2c_hyperparameter_scan.png"
-OUTPUT_RESULTS_PATH = "a2c_hyperparameter_scan.npy"
+OUTPUT_IMAGE_PATH = "results/a2c_hyperparameter_scan.png"
+OUTPUT_RESULTS_PATH = "results/a2c_hyperparameter_scan.npy"
 
 
 def run_single_training(
