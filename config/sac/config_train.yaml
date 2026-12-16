@@ -6,10 +6,10 @@ environment:
 algorithm:
   discount_factor: 0.99
   learning_rate: 0.0003
-  replay_buffer_size: 1000000    # ~3 GB of device memory for Humanoid's 376-dimensional observations
+  replay_buffer_size: 2000000    # ~3 GB of device memory for Humanoid's 376-dimensional observations
   minibatch_size: 256
-  soft_update_coefficient: 0.005
-  random_exploration_steps: 10000
+  soft_update_coefficient: 0.05
+  random_exploration_steps: 500
   hidden_layer_sizes: [256, 256] # convert to a tuple before passing to SAC
  
 training:
