@@ -6,8 +6,8 @@ algorithm:
   gae_lambda: 0.95
   clip_coefficient: 0.2
   learning_rate: 0.0003
-  steps_per_rollout: 512         # per environment -> 8192 transitions per update
-  minibatch_size: 2048           # must divide steps_per_rollout * number_of_environments
+  steps_per_rollout: 8192         # per environment -> 8192 transitions per update
+  minibatch_size: 512           # must divide steps_per_rollout * number_of_environments
   epochs_per_update: 10
   hidden_layer_sizes: [256, 256] # convert to a tuple before passing to PPO
 
