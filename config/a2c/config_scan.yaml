@@ -1,0 +1,31 @@
+# Configuration for hyperparameter_scan.py.
+#
+# Per algorithm:
+#   environment : how the vectorized environment is created
+#   scan        : budget and scoring settings of every training run
+#   defaults    : value of every hyperparameter that is NOT being scanned
+#   values      : the (5) values tried for each scannable hyperparameter
+#
+# Keys under `defaults` and `values` match the constructor argument names of the algorithm.
+# (Write small numbers as 0.0001 and not 1e-4: YAML reads "1e-4" as a string.)
+
+environment:
+  id: InvertedDoublePendulum-v5
+  number_of_environments: 16
+  vectorization_mode: async
+scan:
+  total_timesteps: 100000
+  runs_per_grid_cell: 3
+  final_fraction_to_average: 0.1
+  output_directory: scan_results
+defaults:
+  discount_factor: 0.99
+  gae_lambda: 1
+  learning_rate: 0.0007
+  steps_per_rollout: 16
+  hidden_layer_sizes: [64, 64]
+values:
+  discount_factor: [0.9, 0.95, 0.99, 0.995, 0.999]
+  gae_lambda: [0.8, 0.9, 0.95, 0.97, 1.0]
+  learning_rate: [0.0001, 0.0003, 0.0007, 0.002, 0.005]
+  steps_per_rollout: [4, 8, 16, 32, 64]

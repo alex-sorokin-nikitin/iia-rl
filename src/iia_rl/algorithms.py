@@ -1,4 +1,5 @@
 import copy
+from abc import ABC, abstractmethod
 
 import gymnasium as gym
 import numpy as np
@@ -23,7 +24,25 @@ def multilayer_perceptron(
     return nn.Sequential(*layers)
 
 
-class PPO:
+class Algorithm(ABC):
+    @abstractmethod
+    def act(self, observation, deterministic: bool = False):
+        pass
+
+    @abstractmethod
+    def train(self, total_timesteps: int, recent_episode_window: int = 20):
+        pass
+
+    @abstractmethod
+    def save(self, path):
+        pass
+
+    @abstractmethod
+    def load(self, path):
+        pass
+
+
+class PPO(Algorithm):
     """PPO-Clip with GAE on a vectorized environment.
 
     `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset
@@ -428,7 +447,7 @@ class PPO:
             )
 
 
-class A2C:
+class A2C(Algorithm):
     """Advantage Actor-Critic (synchronous) on a vectorized environment.
 
     `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset
@@ -851,7 +870,7 @@ MINIMUM_LOG_STANDARD_DEVIATION = -20.0
 MAXIMUM_LOG_STANDARD_DEVIATION = 2.0
 
 
-class SAC:
+class SAC(Algorithm):
     """Soft Actor-Critic with automatic entropy tuning, on a vectorized environment.
 
     `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset

@@ -1,0 +1,151 @@
+name: default
+channels:
+- conda-forge
+- nodefaults
+dependencies:
+- absl-py ==2.5.1 pyh5ded981_0
+- ca-certificates ==2026.11.20 h4c7d964_0
+- cloudpickle ==3.1.3 pyh5ded981_0
+- colorama ==0.4.6 pyhd8ed1ab_1
+- cycler ==0.12.1 pyhcf101f3_2
+- etils ==1.15.0 pyhd8ed1ab_0
+- farama-notifications ==0.0.6 pyh5ded981_0
+- font-ttf-dejavu-sans-mono ==2.37 hab24e00_0
+- font-ttf-inconsolata ==3.0 h77eed37_0
+- font-ttf-source-code-pro ==2.38 h77eed37_0
+- font-ttf-ubuntu ==0.83 h77eed37_4
+- fonts-conda-ecosystem ==1 0
+- fonts-conda-forge ==1 hc364b38_1
+- fsspec ==2026.9.0 pyhd8ed1ab_0
+- imageio ==2.38.2 pyh5ded981_0
+- importlib_resources ==7.1.0 pyhd8ed1ab_0
+- jax-jumpy ==1.0.0 pyhd8ed1ab_1
+- munkres ==1.1.4 pyhd8ed1ab_1
+- packaging ==26.4 pyhc364b38_0
+- pybind11-abi ==11 hc364b38_1
+- pyglfw ==2.11.1 pyha770c72_0
+- pyopengl ==3.1.10 pyh7428d3b_2
+- pyparsing ==3.3.3 pyh5ded981_0
+- python-dateutil ==4.0.0 pyh5ded981_0
+- python-tzdata ==2026.6 pyh5ded981_0
+- python_abi ==3.12 9_cp312
+- tqdm ==4.70.2 pyh6be1c34_0
+- typing_extensions ==4.16.0 pyhcf101f3_0
+- tzdata ==2026e h5d301ff_0
+- zipp ==4.1.2 pyh5ded981_0
+- brotli ==1.2.1 hc8c2fe1_1
+- brotli-bin ==1.2.1 hd477307_1
+- bzip2 ==1.0.8 h0ad9c76_10
+- cairo ==1.18.6 h3b62391_3
+- contourpy ==1.4.0 py312hcdc3c8d_3
+- double-conversion ==3.4.0 h5461014_1
+- fontconfig ==2.18.4 hbf4c354_0
+- fonttools ==4.69.1 py312h86e620d_1
+- freetype ==2.15.0 h57928b3_0
+- fribidi ==1.0.18 hfd05255_0
+- glfw ==3.5.1 h6590445_1
+- graphite2 ==1.3.15 h5112557_1
+- gymnasium ==1.4.0 np2py312hb6b21c1_0
+- icu ==79.1 h5112557_0
+- kiwisolver ==1.5.1 py312hcdc3c8d_5
+- krb5 ==1.22.3 h88049bf_1
+- lcms2 ==2.20 hf2c6c5f_0
+- lerc ==4.3.0 hd936e49_0
+- libabseil ==20260107.1 cxx17_h0eb2380_0
+- libblas ==3.11.0 12_h8455456_mkl
+- libbrotlicommon ==1.2.1 hf02afa3_1
+- libbrotlidec ==1.2.1 h84f9c24_1
+- libbrotlienc ==1.2.1 he2a975b_1
+- libcblas ==3.11.0 12_h2a3cdd5_mkl
+- libccd-double ==2.1 h63175ca_3
+- libclang13 ==23.1.7 default_h552c0b6_0
+- libdeflate ==1.27 h22eda64_0
+- libexpat ==2.11.0 h5461014_0
+- libffi ==3.7.0 h3d046cb_1
+- libfreetype ==2.15.0 h57928b3_0
+- libfreetype6 ==2.15.0 h4182333_0
+- libglib ==2.90.2 h7c262e9_0
+- libharfbuzz ==15.2.0 h9acc90c_1
+- libhwloc ==2.15.0 default_hae90fe0_1001
+- libiconv ==1.18 hc1393d2_3
+- libintl ==0.22.5 h5728263_4
+- libjpeg-turbo ==3.2.1 hfd05255_0
+- liblapack ==3.11.0 12_hf9ab0e9_mkl
+- liblzma ==5.8.5 h6590445_0
+- libmujoco ==3.17.0 hdb168cf_0
+- libpng ==1.6.59 hdc8cecf_0
+- libpython ==3.12.16 hfb4101e_0_cpython
+- libraqm ==0.11.0 haf93dea_1
+- libsqlite ==3.55.0 h6990d8e_100
+- libtiff ==4.7.2 h6a3b6d3_4
+- libtinyobjloader ==2.0.0rc13 h5112557_1
+- libvulkan-loader ==1.4.363.0 h477610d_0
+- libwebp-base ==1.6.0 h4d5522a_1
+- libwinpthread ==12.0.0.r688.g6b2176247.1 h57928b3_0
+- libxml2-16 ==2.15.4 hff74698_2
+- libxml2 ==2.15.4 hf08daa0_2
+- libxslt ==1.1.45 ha5384fd_1
+- libzlib ==1.3.2 h6590445_4
+- llvm-openmp ==23.1.7 ha52be66_0
+- lodepng ==20220109 ha52be66_1
+- matplotlib ==3.11.2 py312h2e8e312_2
+- matplotlib-base ==3.11.2 py312h28e6989_2
+- miniz ==3.1.2 h7a3f0e1_1
+- mkl ==2026.2.1 h5461014_12
+- mujoco ==3.17.0 h70c46b8_0
+- mujoco-python ==3.17.0 np2py312hf5e7358_0
+- mujoco-samples ==3.17.0 hb8d5eb8_0
+- mujoco-simulate ==3.17.0 h9b47ee4_0
+- numpy ==2.5.5 py312ha3f287d_1
+- openjpeg ==2.5.4 h90fa87c_2
+- openssl ==3.6.5 hf411b9b_0
+- pcre2 ==10.49 h8466c1e_0
+- pillow ==13.0.0 py312h7bb5964_1
+- pixman ==0.46.4 h5112557_3
+- pyside6 ==6.12.1 py312h23226f7_1
+- python ==3.12.16 hb12b558_0_cpython
+- pyyaml ==6.0.5 py312h86e620d_0
+- qhull ==2020.2 h47c9fd8_6
+- qt6-main ==6.12.1 pl5321hd7eaefa_5
+- tbb ==2023.2.0 hdd624b6_0
+- tcm ==1.6.0 hdd624b6_0
+- tinyxml2 ==11.0.0 h5112557_1
+- tk ==8.6.13 h967ab96_4
+- tornado ==6.6.2 py312hf7cb1f0_0
+- ucrt ==10.0.28000.0 h57928b3_0
+- unicodedata2 ==18.0.0 py312hcd56023_2
+- vc ==14.5 h17caf24_46
+- vc14_runtime ==14.52.37029 h0e191be_46
+- vcomp14 ==14.52.37029 h54d7a3b_46
+- websockets ==17.4 py312hf7cb1f0_2
+- yaml ==0.2.7 h7a3f0e1_0
+- zlib ==1.3.2 h6590445_4
+- zlib-ng ==2.3.3 h0261ad2_1
+- zstd ==1.6.0 h49982e4_0
+- pip
+- pip:
+  - -e ./
+  - torch==2.14.1+cu126
+  - filelock==4.6.1
+  - protobuf==7.37.0
+  - markupsafe==3.0.4
+  - mpmath==1.3.0
+  - markdown==3.11.4
+  - jinja2==3.1.6
+  - pygments==2.21.0
+  - tensorboard-data-server==0.7.2
+  - networkx==3.7
+  - pygame-ce==2.5.8
+  - rich==15.0.0
+  - werkzeug==3.1.9
+  - sympy==1.14.0
+  - stable-baselines3==2.9.2
+  - opencv-python==5.1.0.95
+  - mdurl==0.1.2
+  - psutil==7.2.2
+  - ale-py==0.12.1
+  - pandas==3.1.2
+  - markdown-it-py==4.3.0
+  - grpcio==1.86.1
+  - setuptools==84.2.1
+  - tensorboard==2.22.0

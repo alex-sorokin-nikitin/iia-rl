@@ -1,21 +1,44 @@
-import gymnasium as gym
+import argparse
+from typing import Any
 
-from iia_rl.algorithms import A2C
+import gymnasium as gym
+from yaml import safe_load
+
+from iia_rl.algorithms import A2C, PPO, SAC, Algorithm
+
+ALGORITHMS: dict[Any, Algorithm] = {
+    "a2c": A2C,
+    "ppo": PPO,
+    "sac": SAC,
+}
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Training RL Agent")
+    parser.add_argument("--algo", type=str, choices=["a2c", "ppo", "sac"])
+    parser.add_argument("--sb3", action="store_true")
+
+    args = parser.parse_args()
+
+    with open(f"config/{args.algo}/config_train.yaml") as file:
+        config = safe_load(file)
+
+    config["algorithm"]["hidden_layer_sizes"] = tuple(
+        config["algorithm"]["hidden_layer_sizes"]
+    )
+
     env = gym.make_vec(
-        "Humanoid-v5",
-        num_envs=16,
-        vectorization_mode=gym.VectorizeMode.ASYNC,
+        config["environment"]["id"],
+        num_envs=config["environment"]["number_of_environments"],
+        vectorization_mode=config["environment"]["vectorization_mode"],
         vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
     )
 
-    model = A2C(env, hidden_layer_sizes=(256, 256), steps_per_rollout=1024)
+    model = ALGORITHMS[args.algo](env, **config["algorithm"])
 
-    model.train(total_timesteps=10**8)
+    model.train(total_timesteps=config["training"]["total_timesteps"])
 
-    model.save("config/a2c.zip")
+    model.save(config["training"]["checkpoint_path"])
 
     env.close()
 

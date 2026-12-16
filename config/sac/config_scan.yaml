@@ -1,0 +1,24 @@
+environment:
+  id: Humanoid-v5              # SAC needs a continuous action space
+  number_of_environments: 16
+  vectorization_mode: async
+scan:
+  total_timesteps: 20000
+  runs_per_grid_cell: 1
+  final_fraction_to_average: 0.1
+  output_directory: scan_results
+defaults:
+  discount_factor: 0.99
+  learning_rate: 0.0003
+  replay_buffer_size: 50000
+  minibatch_size: 256
+  soft_update_coefficient: 0.005
+  random_exploration_steps: 1000
+  hidden_layer_sizes: [256, 256]
+values:
+  discount_factor: [0.9, 0.95, 0.98, 0.99, 0.999]
+  learning_rate: [0.0001, 0.0003, 0.001, 0.003, 0.01]
+  replay_buffer_size: [2000, 5000, 10000, 20000, 50000]
+  minibatch_size: [32, 64, 128, 256, 512]
+  soft_update_coefficient: [0.001, 0.005, 0.01, 0.02, 0.05]
+  random_exploration_steps: [100, 500, 1000, 2000, 5000]

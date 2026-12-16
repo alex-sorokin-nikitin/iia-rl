@@ -18,21 +18,21 @@ iia_rl = { path = ".", editable = true }
 torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
 
 [tool.pixi.tasks.train]
-cmd = "python src/train_{{ file }}.py"
+cmd = "python src/train.py --algo {{ algo }}"
 args = [
-    { arg = "file", choices = ["a2c", "ppo", "sac"] }
+    { arg = "algo", choices = ["a2c", "ppo", "sac"] }
 ]
 
 [tool.pixi.tasks.test]
-cmd = "python src/test_{{ file }}.py"
+cmd = "python src/test.py --algo {{ algo }}"
 args = [
-    { arg = "file", choices = ["a2c", "ppo", "sac"] }
+    { arg = "algo", choices = ["a2c", "ppo", "sac"] }
 ]
 
 [tool.pixi.tasks.hpscan]
-cmd = "python src/hpscan_{{ file }}.py"
+cmd = "python src/hpscan.py --algorithm {{ algo }}"
 args = [
-    { arg = "file", choices = ["a2c", "ppo", "sac"] }
+    { arg = "algo", choices = ["a2c", "ppo", "sac"] }
 ]
 
 [tool.pixi.dependencies]
@@ -43,3 +43,5 @@ imageio = ">=2.38.2,<3"
 packaging = ">=26.4,<27"
 tqdm = ">=4.70.1,<5"
 matplotlib = ">=3.11.2,<4"
+yaml = ">=0.2.7,<0.3"
+pyyaml = ">=6.0.5,<7"

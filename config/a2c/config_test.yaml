@@ -1,0 +1,14 @@
+environment:
+  id: InvertedDoublePendulum-v5
+
+algorithm:
+  discount_factor: 0.99
+  gae_lambda: 0.95
+  learning_rate: 0.0007
+  steps_per_rollout: 16          # per environment -> 256 transitions per update
+  hidden_layer_sizes: [64, 64]   # convert to a tuple before passing to A2C
+
+testing:
+  recent_episodes_window: 20     # episodes averaged for the logged return
+  checkpoint_path: config/a2c/checkpoint.pt
+  seed: 111
