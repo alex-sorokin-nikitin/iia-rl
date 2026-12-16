@@ -9,6 +9,7 @@ Examples:
 import argparse
 import itertools
 import math
+import os
 import warnings
 from pathlib import Path
 
@@ -17,6 +18,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import yaml
+
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 ALGORITHM_NAMES = ("ppo", "a2c", "sac")
 # A full scan of many hyperparameters multiplies the number of runs; warn above this size.
