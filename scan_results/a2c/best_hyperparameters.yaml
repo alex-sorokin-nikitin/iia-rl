@@ -1,0 +1,23 @@
+algorithm: a2c
+best_score: 214.82850646972656
+hyperparameters:
+  discount_factor: 0.99
+  gae_lambda: 1
+  learning_rate: 0.005
+  steps_per_rollout: 4
+  hidden_layer_sizes:
+  - 64
+  - 64
+scanned_values:
+  learning_rate:
+  - 0.0001
+  - 0.0003
+  - 0.0007
+  - 0.002
+  - 0.005
+  steps_per_rollout:
+  - 4
+  - 8
+  - 16
+  - 32
+  - 64

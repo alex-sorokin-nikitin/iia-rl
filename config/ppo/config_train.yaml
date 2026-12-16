@@ -6,14 +6,14 @@ environment:
 algorithm:
   discount_factor: 0.99
   gae_lambda: 0.95
-  clip_coefficient: 0.2
+  clip_coefficient: 0.4
   learning_rate: 0.0003
-  steps_per_rollout: 512         # per environment -> 8192 transitions per update
-  minibatch_size: 2048           # must divide steps_per_rollout * number_of_environments
+  steps_per_rollout: 1024 # per environment
+  minibatch_size: 512           # must divide steps_per_rollout * number_of_environments
   epochs_per_update: 10
-  hidden_layer_sizes: [256, 256] # convert to a tuple before passing to PPO
+  hidden_layer_sizes: [256, 256]
 
 training:
-  total_timesteps: 10000000
+  total_timesteps: 100000000
   recent_episodes_window: 20     # episodes averaged for the logged return
   checkpoint_path: config/ppo/checkpoint.pt
