@@ -12,10 +12,10 @@ defaults:
   gae_lambda: 0.95
   clip_coefficient: 0.2
   learning_rate: 0.0003
-  steps_per_rollout: 256
+  steps_per_rollout: 1024
   minibatch_size: 512            # must divide steps_per_rollout * number_of_environments
   epochs_per_update: 10
-  hidden_layer_sizes: [64, 64]
+  hidden_layer_sizes: [256, 256]
 values:
   discount_factor: [0.9, 0.95, 0.99, 0.995, 0.999]
   gae_lambda: [0.8, 0.9, 0.95, 0.97, 1.0]
