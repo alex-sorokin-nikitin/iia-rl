@@ -13,6 +13,7 @@ algorithm:
   policy_kwargs: {net_arch: [256, 256]}
  
 training:
+  seed: 111
   total_timesteps: 2000000
   recent_episodes_window: 20     # episodes averaged for the logged return
   checkpoint_path: config/sac/checkpoint.pt

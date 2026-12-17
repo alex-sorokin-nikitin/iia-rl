@@ -31,7 +31,12 @@ def main():
 
     model = ALGORITHMS[args.algo](env, **config["algorithm"])
 
-    model.train(total_timesteps=config["training"]["total_timesteps"], show_plot=True)
+    model.train(
+        total_timesteps=config["training"]["total_timesteps"],
+        seed=config["training"]["seed"],
+        reward_threshold=2000,
+        show_plot=True,
+    )
 
     model.save(config["training"]["checkpoint_path"])
 

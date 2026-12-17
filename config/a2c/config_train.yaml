@@ -11,6 +11,7 @@ algorithm:
   hidden_layer_sizes: [64, 64]   # convert to a tuple before passing to A2C
 
 training:
+  seed: 111
   total_timesteps: 10000000
   recent_episodes_window: 20     # episodes averaged for the logged return
   checkpoint_path: config/a2c/checkpoint.pt

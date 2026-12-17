@@ -89,13 +89,23 @@ class LiveReturnPlot:
     training fast, the window is redrawn at most every MINIMUM_SECONDS_BETWEEN_REDRAWS and at
     most MAXIMUM_PLOTTED_POINTS points are drawn. Longer logs are subsampled at log-spaced
     positions, which keeps the detail of early training that a log axis stretches out.
+
+    If a reward threshold is given, it is drawn as a horizontal line, and the first timestep
+    at which the plotted return reaches it is marked with a vertical line (sample efficiency).
     """
 
-    def __init__(self, title, y_label, timesteps_per_entry, number_of_entries):
+    def __init__(
+        self,
+        title,
+        y_label,
+        timesteps_per_entry,
+        number_of_entries,
+        reward_threshold=None,
+    ):
         # Interactive mode lets the figure update while the training loop keeps running.
         plt.ion()
         self.figure, self.axes = plt.subplots(figsize=(8, 5))
-        (self.line,) = self.axes.plot([], [])
+        (self.line,) = self.axes.plot([], [], label="Mean return")
         # Logarithmic x-axis: the limits must be positive, so it starts at the first logged timestep.
         first_timestep = max(1, timesteps_per_entry)
         last_timestep = max(
@@ -109,8 +119,46 @@ class LiveReturnPlot:
         self.axes.grid(True, alpha=0.3)
         # Environment timestep at which each logged entry was recorded, computed once.
         self.timesteps = np.arange(1, number_of_entries + 1) * timesteps_per_entry
+
+        # Reward threshold: horizontal line now, vertical marker once the curve reaches it.
+        self.reward_threshold = reward_threshold
+        self.threshold_reached = False
+        self.entries_checked_for_threshold = 0
+        if reward_threshold is not None:
+            self.axes.axhline(
+                reward_threshold,
+                color="gray",
+                linestyle="--",
+                label=f"Reward threshold ({reward_threshold:g})",
+            )
+            self.axes.legend(loc="upper left")
+
         self.last_redraw_time = 0.0
         plt.show(block=False)
+
+    def _look_for_threshold(self, logged_returns, number_of_entries):
+        """Mark the first logged entry that reaches the threshold (only new entries are checked)."""
+        new_returns = logged_returns[
+            self.entries_checked_for_threshold : number_of_entries
+        ]
+        with np.errstate(
+            invalid="ignore"
+        ):  # NaN entries (no finished episode yet) compare as False
+            reaching_indices = np.flatnonzero(new_returns >= self.reward_threshold)
+        if reaching_indices.size > 0:
+            timestep = int(
+                self.timesteps[self.entries_checked_for_threshold + reaching_indices[0]]
+            )
+            self.threshold_reached = True
+            self.axes.axvline(
+                timestep,
+                color="tab:green",
+                linestyle="--",
+                label=f"Reached at {timestep:,} timesteps",
+            )
+            self.axes.plot([timestep], [self.reward_threshold], "o", color="tab:green")
+            self.axes.legend(loc="upper left")
+        self.entries_checked_for_threshold = number_of_entries
 
     def update(self, logged_returns, number_of_entries, force=False):
         """Add the entries logged so far to the plot (rate limited unless force=True)."""
@@ -140,19 +188,31 @@ class LiveReturnPlot:
         visible_returns = logged_returns[visible_indices]
         self.line.set_data(visible_timesteps, visible_returns)
 
-        # Fit the y-axis to the data seen so far (entries are NaN until the first episode ends).
+        # Fit the y-axis to the data seen so far (entries are NaN until the first episode ends),
+        # making sure the threshold line stays visible.
         finite_returns = visible_returns[np.isfinite(visible_returns)]
         if finite_returns.size > 0:
             lowest, highest = finite_returns.min(), finite_returns.max()
+            if self.reward_threshold is not None:
+                lowest = min(lowest, self.reward_threshold)
+                highest = max(highest, self.reward_threshold)
             margin = 0.05 * (highest - lowest) if highest > lowest else 1.0
             self.axes.set_ylim(lowest - margin, highest + margin)
+
+        if self.reward_threshold is not None and not self.threshold_reached:
+            self._look_for_threshold(logged_returns, number_of_entries)
 
         self.figure.canvas.draw_idle()
         self.figure.canvas.flush_events()
 
-    def finish(self, logged_returns):
-        """Draw the final state and leave interactive mode; the window stays open."""
+    def finish(self, logged_returns, plot_path=None):
+        """Draw the final state, save the figure if a path is given, and leave interactive mode.
+
+        The window stays open after this call."""
         self.update(logged_returns, len(logged_returns), force=True)
+        if plot_path is not None:
+            self.figure.savefig(plot_path, dpi=150)
+            print(f"Saved training plot to {plot_path}")
         plt.ioff()
 
 
@@ -173,10 +233,10 @@ class A2C(Algorithm):
     def __init__(
         self,
         env: gym.vector.VectorEnv,
-        learning_rate: float = 0.0007,
-        n_steps: int = 5,
+        learning_rate: float = 7e-4,
+        n_steps: int = 16,
         gamma: float = 0.99,
-        gae_lambda: float = 1.0,
+        gae_lambda: float = 0.95,
         policy_kwargs: dict | None = None,
         device: str | None = None,
     ):
@@ -508,7 +568,22 @@ class A2C(Algorithm):
         return policy_loss.item(), value_loss.item()
 
     # ------------------------------------------------------------------ train
-    def train(self, total_timesteps: int, recent_episodes_window: int = 20):
+    def train(
+        self,
+        total_timesteps: int,
+        seed: int | None,
+        recent_episodes_window: int = 20,
+        show_plot: bool = True,
+        reward_threshold: float | None = None,
+        plot_path: str | None = "a2c_training_return.png",
+    ):
+        """Train for `total_timesteps` environment steps and return the logged mean recent return.
+
+        show_plot: open the live return plot (needs a GUI backend).
+        reward_threshold: if set, the plot marks the first timestep at which the mean recent
+            return reached it, and that timestep is printed (a measure of sample efficiency).
+        plot_path: where the plot is saved after training (None to skip). Only used when show_plot is True.
+        """
         number_of_updates = total_timesteps // self.transitions_per_update
 
         # Preallocated logging storage: one slot per update, plus a ring buffer holding
@@ -522,7 +597,19 @@ class A2C(Algorithm):
         )
         number_of_finished_episodes = 0
 
-        observations, _ = self.environment.reset()
+        observations, _ = self.environment.reset(seed=seed)
+        # Live plot of the return over time; starts empty and is filled in while training.
+        live_plot = (
+            LiveReturnPlot(
+                title="A2C training",
+                y_label=f"Mean return (last {recent_episodes_window} episodes)",
+                timesteps_per_entry=self.transitions_per_update,
+                reward_threshold=reward_threshold,
+                number_of_entries=number_of_updates,
+            )
+            if show_plot
+            else None
+        )
         progress_bar = tqdm(
             total=number_of_updates * self.transitions_per_update,
             desc="Training",
@@ -546,6 +633,8 @@ class A2C(Algorithm):
                 mean_episode_return_per_update[update_index] = recent_episode_returns[
                     : min(number_of_finished_episodes, recent_episodes_window)
                 ].mean()
+            if live_plot is not None:
+                live_plot.update(mean_episode_return_per_update, update_index + 1)
             progress_bar.update(self.transitions_per_update)
             progress_bar.set_postfix(
                 average_return=f"{mean_episode_return_per_update[update_index]:.1f}",
@@ -553,6 +642,24 @@ class A2C(Algorithm):
                 value_loss=f"{value_loss:.2f}",
             )
         progress_bar.close()
+        if reward_threshold is not None:
+            with np.errstate(
+                invalid="ignore"
+            ):  # NaN entries (no finished episode yet) compare as False
+                reaching_entries = np.flatnonzero(
+                    mean_episode_return_per_update >= reward_threshold
+                )
+            if reaching_entries.size > 0:
+                timesteps_to_threshold = int(
+                    (reaching_entries[0] + 1) * self.transitions_per_update
+                )
+                print(
+                    f"Mean return first reached {reward_threshold:g} after {timesteps_to_threshold:,} timesteps."
+                )
+            else:
+                print(f"Mean return never reached {reward_threshold:g}.")
+        if live_plot is not None:
+            live_plot.finish(mean_episode_return_per_update, plot_path)
         return mean_episode_return_per_update
 
     # --------------------------------------------------------------- save/load
@@ -929,9 +1036,19 @@ class PPO(Algorithm):
     def train(
         self,
         total_timesteps: int,
+        seed: int | None,
         recent_episodes_window: int = 20,
         show_plot: bool = True,
+        reward_threshold: float | None = None,
+        plot_path: str | None = "ppo_training_return.png",
     ):
+        """Train for `total_timesteps` environment steps and return the logged mean recent return.
+
+        show_plot: open the live return plot (needs a GUI backend).
+        reward_threshold: if set, the plot marks the first timestep at which the mean recent
+            return reached it, and that timestep is printed (a measure of sample efficiency).
+        plot_path: where the plot is saved after training (None to skip). Only used when show_plot is True.
+        """
         number_of_updates = total_timesteps // self.transitions_per_update
         if number_of_updates == 0:
             raise ValueError(
@@ -950,13 +1067,14 @@ class PPO(Algorithm):
         )
         number_of_finished_episodes = 0
 
-        observations, _ = self.environment.reset()
+        observations, _ = self.environment.reset(seed=seed)
         # Live plot of the return over time; starts empty and is filled in while training.
         live_plot = (
             LiveReturnPlot(
                 title="PPO training",
                 y_label=f"Mean return (last {recent_episodes_window} episodes)",
                 timesteps_per_entry=self.transitions_per_update,
+                reward_threshold=reward_threshold,
                 number_of_entries=number_of_updates,
             )
             if show_plot
@@ -990,8 +1108,24 @@ class PPO(Algorithm):
                 value_loss=f"{value_loss:.2f}",
             )
         progress_bar.close()
+        if reward_threshold is not None:
+            with np.errstate(
+                invalid="ignore"
+            ):  # NaN entries (no finished episode yet) compare as False
+                reaching_entries = np.flatnonzero(
+                    mean_episode_return_per_update >= reward_threshold
+                )
+            if reaching_entries.size > 0:
+                timesteps_to_threshold = int(
+                    (reaching_entries[0] + 1) * self.transitions_per_update
+                )
+                print(
+                    f"Mean return first reached {reward_threshold:g} after {timesteps_to_threshold:,} timesteps."
+                )
+            else:
+                print(f"Mean return never reached {reward_threshold:g}.")
         if live_plot is not None:
-            live_plot.finish(mean_episode_return_per_update)
+            live_plot.finish(mean_episode_return_per_update, plot_path)
         return mean_episode_return_per_update
 
     # --------------------------------------------------------------- save/load
@@ -1039,12 +1173,12 @@ class SAC(Algorithm):
     def __init__(
         self,
         env: gym.vector.VectorEnv,
-        learning_rate: float = 0.0003,
+        gamma: float = 0.99,
+        learning_rate: float = 3e-4,
         buffer_size: int = 1_000_000,
-        learning_starts: int = 100,
         batch_size: int = 256,
         tau: float = 0.005,
-        gamma: float = 0.99,
+        learning_starts: int = 5_000,
         policy_kwargs: dict | None = None,
         device: str | None = None,
     ):
@@ -1326,7 +1460,22 @@ class SAC(Algorithm):
         return critic_loss.detach(), actor_loss.detach(), temperature
 
     # ------------------------------------------------------------------ train
-    def train(self, total_timesteps: int, recent_episodes_window: int = 20):
+    def train(
+        self,
+        total_timesteps: int,
+        seed: int | None,
+        recent_episodes_window: int = 20,
+        show_plot: bool = True,
+        reward_threshold: float | None = None,
+        plot_path: str | None = "sac_training_return.png",
+    ):
+        """Train for `total_timesteps` environment steps and return the logged mean recent return.
+
+        show_plot: open the live return plot (needs a GUI backend).
+        reward_threshold: if set, the plot marks the first timestep at which the mean recent
+            return reached it, and that timestep is printed (a measure of sample efficiency).
+        plot_path: where the plot is saved after training (None to skip). Only used when show_plot is True.
+        """
         number_of_iterations = total_timesteps // self.number_of_environments
         action_dimension = self.action_buffer.shape[1]
 
@@ -1343,7 +1492,19 @@ class SAC(Algorithm):
         collected_transitions = 0
         critic_loss = actor_loss = temperature = torch.zeros(())
 
-        observations, _ = self.environment.reset()
+        observations, _ = self.environment.reset(seed=seed)
+        # Live plot of the return over time; starts empty and is filled in while training.
+        live_plot = (
+            LiveReturnPlot(
+                title="SAC training",
+                y_label=f"Mean return (last {recent_episodes_window} episodes)",
+                timesteps_per_entry=self.number_of_environments,
+                reward_threshold=reward_threshold,
+                number_of_entries=number_of_iterations,
+            )
+            if show_plot
+            else None
+        )
         progress_bar = tqdm(
             total=number_of_iterations * self.number_of_environments,
             desc="Training",
@@ -1425,6 +1586,8 @@ class SAC(Algorithm):
                 mean_episode_return_per_step[iteration] = recent_episode_returns[
                     : min(number_of_finished_episodes, recent_episodes_window)
                 ].mean()
+            if live_plot is not None:
+                live_plot.update(mean_episode_return_per_step, iteration + 1)
             progress_bar.update(self.number_of_environments)
             # Converting the losses to Python numbers forces a GPU sync, so do it only occasionally.
             if iteration % 100 == 0:
@@ -1435,6 +1598,24 @@ class SAC(Algorithm):
                     temperature=f"{temperature.item():.3f}",
                 )
         progress_bar.close()
+        if reward_threshold is not None:
+            with np.errstate(
+                invalid="ignore"
+            ):  # NaN entries (no finished episode yet) compare as False
+                reaching_entries = np.flatnonzero(
+                    mean_episode_return_per_step >= reward_threshold
+                )
+            if reaching_entries.size > 0:
+                timesteps_to_threshold = int(
+                    (reaching_entries[0] + 1) * self.number_of_environments
+                )
+                print(
+                    f"Mean return first reached {reward_threshold:g} after {timesteps_to_threshold:,} timesteps."
+                )
+            else:
+                print(f"Mean return never reached {reward_threshold:g}.")
+        if live_plot is not None:
+            live_plot.finish(mean_episode_return_per_step, plot_path)
         return mean_episode_return_per_step
 
     # --------------------------------------------------------------- save/load
