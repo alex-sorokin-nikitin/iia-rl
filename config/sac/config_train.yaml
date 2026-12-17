@@ -5,14 +5,14 @@ environment:
  
 algorithm:
   learning_rate: 0.0003
-  buffer_size: 1000000    # ~3 GB of device memory for Humanoid's 376-dimensional observations
+  buffer_size: 2000000    # ~3 GB of device memory for Humanoid's 376-dimensional observations
   learning_starts: 10000
   batch_size: 256
   tau: 0.005
-  gamma: 0.99
+  gamma: 0.995
   policy_kwargs: {net_arch: [256, 256]}
  
 training:
-  total_timesteps: 3000000
+  total_timesteps: 2000000
   recent_episodes_window: 20     # episodes averaged for the logged return
   checkpoint_path: config/sac/checkpoint.pt

@@ -1,25 +1,26 @@
 algorithm: sac
-best_score: 314.2585754394531
+best_score: 428.68994140625
 hyperparameters:
-  discount_factor: 0.99
   learning_rate: 0.0003
-  replay_buffer_size: 50000
-  minibatch_size: 256
-  soft_update_coefficient: 0.05
-  random_exploration_steps: 500
-  hidden_layer_sizes:
-  - 256
-  - 256
+  buffer_size: 1000000
+  learning_starts: 10000
+  batch_size: 256
+  tau: 0.005
+  gamma: 0.995
+  policy_kwargs:
+    net_arch:
+    - 256
+    - 256
 scanned_values:
-  soft_update_coefficient:
+  learning_rate:
+  - 5.0e-05
+  - 0.0001
+  - 0.0003
+  - 0.0005
   - 0.001
-  - 0.005
-  - 0.01
-  - 0.02
-  - 0.05
-  random_exploration_steps:
-  - 500
-  - 1000
-  - 2000
-  - 5000
-  - 10000
+  gamma:
+  - 0.97
+  - 0.98
+  - 0.99
+  - 0.995
+  - 0.999
