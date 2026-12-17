@@ -4,13 +4,13 @@ environment:
   vectorization_mode: async      # "async" (one process per environment) or "sync"
  
 algorithm:
-  discount_factor: 0.99
   learning_rate: 0.0003
-  replay_buffer_size: 2000000    # ~3 GB of device memory for Humanoid's 376-dimensional observations
-  minibatch_size: 256
-  soft_update_coefficient: 0.05
-  random_exploration_steps: 500
-  hidden_layer_sizes: [256, 256] # convert to a tuple before passing to SAC
+  buffer_size: 1000000    # ~3 GB of device memory for Humanoid's 376-dimensional observations
+  learning_starts: 10000
+  batch_size: 256
+  tau: 0.005
+  gamma: 0.99
+  policy_kwargs: {net_arch: [256, 256]}
  
 training:
   total_timesteps: 3000000

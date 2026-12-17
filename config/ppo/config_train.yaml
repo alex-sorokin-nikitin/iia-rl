@@ -6,7 +6,7 @@ environment:
 algorithm:
   learning_rate: 0.0003
   n_steps: 2048 # Per environment
-  batch_size: 64 # Must divide n_steps * number_of_environments
+  batch_size: 1024 # Must divide n_steps * number_of_environments
   n_epochs: 10
   gamma: 0.99
   gae_lambda: 0.95

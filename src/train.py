@@ -22,10 +22,6 @@ def main():
     with open(f"config/{args.algo}/config_train.yaml") as file:
         config = safe_load(file)
 
-    config["algorithm"]["hidden_layer_sizes"] = tuple(
-        config["algorithm"]["hidden_layer_sizes"]
-    )
-
     env = gym.make_vec(
         config["environment"]["id"],
         num_envs=config["environment"]["number_of_environments"],
@@ -35,7 +31,7 @@ def main():
 
     model = ALGORITHMS[args.algo](env, **config["algorithm"])
 
-    model.train(total_timesteps=config["training"]["total_timesteps"])
+    model.train(total_timesteps=config["training"]["total_timesteps"], show_plot=True)
 
     model.save(config["training"]["checkpoint_path"])
 

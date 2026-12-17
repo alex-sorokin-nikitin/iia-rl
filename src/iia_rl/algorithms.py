@@ -1,7 +1,10 @@
 import copy
+import os
+import time
 from abc import ABC, abstractmethod
 
 import gymnasium as gym
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch import nn
@@ -9,9 +12,15 @@ from torch.distributions import Categorical, Normal
 from torch.nn import functional
 from tqdm import tqdm
 
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
 # The actor predicts a log standard deviation; clamping it keeps the policy numerically stable.
 MINIMUM_LOG_STANDARD_DEVIATION = -20.0
 MAXIMUM_LOG_STANDARD_DEVIATION = 2.0
+
+# Live training plot: redraw at most this often, and draw at most this many points.
+MINIMUM_SECONDS_BETWEEN_REDRAWS = 0.5
+MAXIMUM_PLOTTED_POINTS = 2000
 
 
 def resolve_network_architecture(policy_kwargs, default_architecture, critic_key):
@@ -70,6 +79,81 @@ class Algorithm(ABC):
     @abstractmethod
     def load(self, path):
         pass
+
+
+class LiveReturnPlot:
+    """Matplotlib window that starts empty and grows as training logs new returns.
+
+    The x-axis (environment timesteps) is logarithmic with base 10 and spans the whole
+    training budget from the start, so the curve visibly grows from left to right. To keep
+    training fast, the window is redrawn at most every MINIMUM_SECONDS_BETWEEN_REDRAWS and at
+    most MAXIMUM_PLOTTED_POINTS points are drawn. Longer logs are subsampled at log-spaced
+    positions, which keeps the detail of early training that a log axis stretches out.
+    """
+
+    def __init__(self, title, y_label, timesteps_per_entry, number_of_entries):
+        # Interactive mode lets the figure update while the training loop keeps running.
+        plt.ion()
+        self.figure, self.axes = plt.subplots(figsize=(8, 5))
+        (self.line,) = self.axes.plot([], [])
+        # Logarithmic x-axis: the limits must be positive, so it starts at the first logged timestep.
+        first_timestep = max(1, timesteps_per_entry)
+        last_timestep = max(
+            number_of_entries * timesteps_per_entry, 10 * first_timestep
+        )
+        self.axes.set_xscale("log")
+        self.axes.set_xlim(first_timestep, last_timestep)
+        self.axes.set_xlabel("Environment timesteps (log scale)")
+        self.axes.set_ylabel(y_label)
+        self.axes.set_title(title)
+        self.axes.grid(True, alpha=0.3)
+        # Environment timestep at which each logged entry was recorded, computed once.
+        self.timesteps = np.arange(1, number_of_entries + 1) * timesteps_per_entry
+        self.last_redraw_time = 0.0
+        plt.show(block=False)
+
+    def update(self, logged_returns, number_of_entries, force=False):
+        """Add the entries logged so far to the plot (rate limited unless force=True)."""
+        current_time = time.monotonic()
+        if (
+            not force
+            and current_time - self.last_redraw_time < MINIMUM_SECONDS_BETWEEN_REDRAWS
+        ):
+            return
+        self.last_redraw_time = current_time
+
+        # Subsample long logs so that the cost of a redraw stays constant. On a log axis the
+        # early entries are the ones spread far apart, so pick log-spaced entries (the newest
+        # entry is always included) instead of every n-th one.
+        if number_of_entries <= MAXIMUM_PLOTTED_POINTS:
+            visible_indices = np.arange(number_of_entries)
+        else:
+            visible_indices = (
+                np.unique(
+                    np.round(
+                        np.geomspace(1, number_of_entries, MAXIMUM_PLOTTED_POINTS)
+                    ).astype(np.int64)
+                )
+                - 1
+            )
+        visible_timesteps = self.timesteps[visible_indices]
+        visible_returns = logged_returns[visible_indices]
+        self.line.set_data(visible_timesteps, visible_returns)
+
+        # Fit the y-axis to the data seen so far (entries are NaN until the first episode ends).
+        finite_returns = visible_returns[np.isfinite(visible_returns)]
+        if finite_returns.size > 0:
+            lowest, highest = finite_returns.min(), finite_returns.max()
+            margin = 0.05 * (highest - lowest) if highest > lowest else 1.0
+            self.axes.set_ylim(lowest - margin, highest + margin)
+
+        self.figure.canvas.draw_idle()
+        self.figure.canvas.flush_events()
+
+    def finish(self, logged_returns):
+        """Draw the final state and leave interactive mode; the window stays open."""
+        self.update(logged_returns, len(logged_returns), force=True)
+        plt.ioff()
 
 
 class A2C(Algorithm):
@@ -512,13 +596,13 @@ class PPO(Algorithm):
     def __init__(
         self,
         env: gym.vector.VectorEnv,
-        learning_rate: float = 0.0003,
-        n_steps: int = 2048,
-        batch_size: int = 64,
-        n_epochs: int = 10,
         gamma: float = 0.99,
         gae_lambda: float = 0.95,
         clip_range: float = 0.2,
+        learning_rate: float = 3e-4,
+        n_steps: int = 256,
+        batch_size: int = 512,
+        n_epochs: int = 10,
         policy_kwargs: dict | None = None,
         device: str | None = None,
     ):
@@ -842,7 +926,12 @@ class PPO(Algorithm):
         return policy_loss.item(), value_loss.item()
 
     # ------------------------------------------------------------------ train
-    def train(self, total_timesteps: int, recent_episodes_window: int = 20):
+    def train(
+        self,
+        total_timesteps: int,
+        recent_episodes_window: int = 20,
+        show_plot: bool = True,
+    ):
         number_of_updates = total_timesteps // self.transitions_per_update
         if number_of_updates == 0:
             raise ValueError(
@@ -862,6 +951,17 @@ class PPO(Algorithm):
         number_of_finished_episodes = 0
 
         observations, _ = self.environment.reset()
+        # Live plot of the return over time; starts empty and is filled in while training.
+        live_plot = (
+            LiveReturnPlot(
+                title="PPO training",
+                y_label=f"Mean return (last {recent_episodes_window} episodes)",
+                timesteps_per_entry=self.transitions_per_update,
+                number_of_entries=number_of_updates,
+            )
+            if show_plot
+            else None
+        )
         progress_bar = tqdm(
             total=number_of_updates * self.transitions_per_update,
             desc="Training",
@@ -881,6 +981,8 @@ class PPO(Algorithm):
                 mean_episode_return_per_update[update_index] = recent_episode_returns[
                     : min(number_of_finished_episodes, recent_episodes_window)
                 ].mean()
+            if live_plot is not None:
+                live_plot.update(mean_episode_return_per_update, update_index + 1)
             progress_bar.update(self.transitions_per_update)
             progress_bar.set_postfix(
                 average_return=f"{mean_episode_return_per_update[update_index]:.1f}",
@@ -888,6 +990,8 @@ class PPO(Algorithm):
                 value_loss=f"{value_loss:.2f}",
             )
         progress_bar.close()
+        if live_plot is not None:
+            live_plot.finish(mean_episode_return_per_update)
         return mean_episode_return_per_update
 
     # --------------------------------------------------------------- save/load
