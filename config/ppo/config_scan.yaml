@@ -13,7 +13,7 @@ defaults:
   clip_coefficient: 0.2
   learning_rate: 0.0003
   steps_per_rollout: 1024
-  minibatch_size: 512            # must divide steps_per_rollout * number_of_environments
+  minibatch_size: 256            # must divide steps_per_rollout * number_of_environments
   epochs_per_update: 10
   hidden_layer_sizes: [256, 256]
 values:
