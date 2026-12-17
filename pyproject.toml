@@ -18,9 +18,10 @@ iia_rl = { path = ".", editable = true }
 torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
 
 [tool.pixi.tasks.train]
-cmd = "python src/train.py --algo {{ algo }}"
+cmd = "python src/train{% if sb3 == 'sb3' %}_sb3{% endif %}.py --algo {{ algo }}"
 args = [
-    { arg = "algo", choices = ["a2c", "ppo", "sac"] }
+    { arg = "algo", choices = ["a2c", "ppo", "sac"] },
+    { arg = "sb3", choices = ["", "sb3"] }
 ]
 
 [tool.pixi.tasks.test]

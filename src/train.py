@@ -16,7 +16,6 @@ ALGORITHMS: dict[Any, Algorithm] = {
 def main():
     parser = argparse.ArgumentParser(description="Training RL Agent")
     parser.add_argument("--algo", type=str, choices=["a2c", "ppo", "sac"])
-    parser.add_argument("--sb3", action="store_true")
 
     args = parser.parse_args()
 
