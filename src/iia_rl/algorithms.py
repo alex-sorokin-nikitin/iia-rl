@@ -9,6 +9,36 @@ from torch.distributions import Categorical, Normal
 from torch.nn import functional
 from tqdm import tqdm
 
+# The actor predicts a log standard deviation; clamping it keeps the policy numerically stable.
+MINIMUM_LOG_STANDARD_DEVIATION = -20.0
+MAXIMUM_LOG_STANDARD_DEVIATION = 2.0
+
+
+def resolve_network_architecture(policy_kwargs, default_architecture, critic_key):
+    """Read `net_arch` from Stable-Baselines3-style `policy_kwargs`.
+
+    `net_arch` is either a list of hidden layer sizes shared by the actor and the critic,
+    e.g. [64, 64], or a dict with separate lists, e.g. {"pi": [64, 64], "vf": [128, 128]}.
+    Returns (actor_hidden_layer_sizes, critic_hidden_layer_sizes) as tuples.
+    """
+    remaining_policy_kwargs = dict(policy_kwargs or {})
+    network_architecture = remaining_policy_kwargs.pop("net_arch", default_architecture)
+    if remaining_policy_kwargs:
+        raise ValueError(
+            f"Unsupported policy_kwargs {list(remaining_policy_kwargs)}: only 'net_arch' is supported."
+        )
+    if isinstance(network_architecture, dict):
+        unsupported_keys = set(network_architecture) - {"pi", "vf"}
+        if unsupported_keys:
+            raise ValueError(
+                f"Unsupported net_arch keys {sorted(unsupported_keys)}; use 'pi' and 'vf'."
+            )
+        actor_sizes = network_architecture.get("pi", default_architecture)
+        critic_sizes = network_architecture.get("vf", default_architecture)
+    else:
+        actor_sizes = critic_sizes = network_architecture
+    return tuple(actor_sizes), tuple(critic_sizes)
+
 
 def multilayer_perceptron(
     input_dimension: int,
@@ -42,439 +72,35 @@ class Algorithm(ABC):
         pass
 
 
-class PPO(Algorithm):
-    """PPO-Clip with GAE on a vectorized environment.
-
-    `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset
-    (use `make_vectorized_environment`). Supports Discrete actions (categorical
-    policy) and Box actions (diagonal Gaussian). All rollout/minibatch storage
-    is preallocated once and reused every update.
-
-    One update uses `steps_per_rollout * number_of_environments` transitions,
-    split into minibatches of `minibatch_size` (which must divide that number).
-    """
-
-    def __init__(
-        self,
-        environment: gym.vector.VectorEnv,
-        discount_factor: float = 0.99,
-        gae_lambda: float = 0.95,
-        clip_coefficient: float = 0.2,
-        learning_rate: float = 3e-4,
-        steps_per_rollout: int = 256,
-        minibatch_size: int = 512,
-        epochs_per_update: int = 10,
-        hidden_layer_sizes: tuple[int, ...] = (64, 64),
-        device: str | None = None,
-    ):
-        autoreset_mode_enum = getattr(gym.vector, "AutoresetMode", None)
-        autoreset_mode = environment.metadata.get("autoreset_mode")
-        if autoreset_mode_enum is None or autoreset_mode not in (
-            autoreset_mode_enum.SAME_STEP,
-            "SameStep",
-        ):
-            raise ValueError(
-                "PPO needs a vector env with SAME_STEP autoreset (gymnasium >= 1.1). "
-                "Create it with make_vectorized_environment(...)."
-            )
-
-        self.environment = environment
-        self.number_of_environments = environment.num_envs
-        self.discount_factor = discount_factor
-        self.gae_lambda = gae_lambda
-        self.clip_coefficient = clip_coefficient
-        self.learning_rate = learning_rate
-        self.steps_per_rollout = steps_per_rollout
-        self.transitions_per_update = steps_per_rollout * self.number_of_environments
-        assert self.transitions_per_update % minibatch_size == 0, (
-            f"steps_per_rollout * number_of_environments ({self.transitions_per_update}) "
-            f"must be divisible by minibatch_size ({minibatch_size})"
-        )
-        self.minibatch_size = minibatch_size
-        self.epochs_per_update = epochs_per_update
-        self.device = torch.device(
-            device or ("cuda" if torch.cuda.is_available() else "cpu")
-        )
-
-        observation_space = environment.single_observation_space
-        action_space = environment.single_action_space
-        observation_dimension = int(np.prod(observation_space.shape))
-        self.is_discrete = isinstance(action_space, gym.spaces.Discrete)
-
-        # ---- networks
-        if self.is_discrete:
-            action_dimension = int(action_space.n)
-            self.actor_network = multilayer_perceptron(
-                observation_dimension,
-                action_dimension,
-                hidden_layer_sizes,
-                output_layer_gain=0.01,
-            ).to(self.device)
-            self.log_standard_deviation = None
-            actor_parameters = list(self.actor_network.parameters())
-        else:
-            action_dimension = int(np.prod(action_space.shape))
-            self.actor_network = multilayer_perceptron(
-                observation_dimension,
-                action_dimension,
-                hidden_layer_sizes,
-            ).to(self.device)
-            self.log_standard_deviation = nn.Parameter(
-                torch.zeros(action_dimension, device=self.device)
-            )
-            self.action_lower_bound = action_space.low
-            self.action_upper_bound = action_space.high
-            actor_parameters = list(self.actor_network.parameters()) + [
-                self.log_standard_deviation
-            ]
-        self.critic_network = multilayer_perceptron(
-            observation_dimension,
-            1,
-            hidden_layer_sizes,
-        ).to(self.device)
-        self.actor_optimizer = torch.optim.Adam(
-            actor_parameters, lr=learning_rate, eps=1e-5
-        )
-        self.critic_optimizer = torch.optim.Adam(
-            self.critic_network.parameters(), lr=learning_rate, eps=1e-5
-        )
-
-        # ---- preallocated rollout buffers, shape (steps_per_rollout, number_of_environments, ...)
-        float32_tensor_options = {"dtype": torch.float32, "device": self.device}
-        rollout_shape = (steps_per_rollout, self.number_of_environments)
-        self.observation_buffer = torch.zeros(
-            rollout_shape + (observation_dimension,), **float32_tensor_options
-        )
-        if self.is_discrete:
-            self.action_buffer = torch.zeros(
-                rollout_shape, dtype=torch.long, device=self.device
-            )
-        else:
-            self.action_buffer = torch.zeros(
-                rollout_shape + (action_dimension,), **float32_tensor_options
-            )
-        self.log_probability_buffer = torch.zeros(
-            rollout_shape, **float32_tensor_options
-        )
-        self.value_buffer = torch.zeros(rollout_shape, **float32_tensor_options)
-        self.advantage_buffer = torch.zeros(rollout_shape, **float32_tensor_options)
-        self.return_buffer = torch.zeros(rollout_shape, **float32_tensor_options)
-        self.shuffled_indices_buffer = torch.arange(
-            self.transitions_per_update, device=self.device
-        )
-        # rewards / dones are written every step: keep them on CPU (no GPU syncs)
-        self.reward_buffer = np.zeros(rollout_shape, dtype=np.float32)
-        self.done_buffer = np.zeros(rollout_shape, dtype=np.float32)
-        self.advantage_buffer_numpy = np.zeros(rollout_shape, dtype=np.float32)
-
-        # flat (steps_per_rollout * number_of_environments, ...) views sharing storage
-        self.flat_observations = self.observation_buffer.view(
-            self.transitions_per_update, observation_dimension
-        )
-        self.flat_actions = self.action_buffer.view(
-            (self.transitions_per_update,) + self.action_buffer.shape[2:]
-        )
-        self.flat_old_log_probabilities = self.log_probability_buffer.view(-1)
-        self.flat_advantages = self.advantage_buffer.view(-1)
-        self.flat_returns = self.return_buffer.view(-1)
-
-    # ------------------------------------------------------------------ utils
-    def _observations_to_tensor(self, observations) -> torch.Tensor:
-        """(number_of_environments, *observation_shape) numpy -> (number_of_environments, observation_dimension) tensor."""
-        return torch.as_tensor(
-            np.asarray(observations, dtype=np.float32).reshape(
-                self.number_of_environments, -1
-            ),
-            device=self.device,
-        )
-
-    def _action_distribution(self, observations: torch.Tensor):
-        actor_output = self.actor_network(observations)
-        if self.is_discrete:
-            return Categorical(logits=actor_output)
-        return Normal(actor_output, self.log_standard_deviation.exp())
-
-    def _log_probability(self, distribution, actions: torch.Tensor) -> torch.Tensor:
-        log_probabilities = distribution.log_prob(actions)
-        return log_probabilities if self.is_discrete else log_probabilities.sum(-1)
-
-    def act(self, observation, deterministic: bool = False):
-        """Pick an action for a single (non-vectorized) observation."""
-        with torch.no_grad():
-            observation_tensor = torch.as_tensor(
-                np.asarray(observation, dtype=np.float32).reshape(-1),
-                device=self.device,
-            )
-            distribution = self._action_distribution(observation_tensor)
-            if deterministic:
-                action = (
-                    distribution.probs.argmax()
-                    if self.is_discrete
-                    else distribution.mean
-                )
-            else:
-                action = distribution.sample()
-        if self.is_discrete:
-            return int(action.item())
-        return np.clip(
-            action.cpu().numpy(), self.action_lower_bound, self.action_upper_bound
-        )
-
-    # ---------------------------------------------------------------- rollout
-    def _collect_rollout(
-        self,
-        observations,
-        running_episode_returns,
-        recent_episode_returns,
-        number_of_finished_episodes,
-    ):
-        """Fill the buffers with steps_per_rollout x number_of_environments transitions."""
-        recent_episodes_window = len(recent_episode_returns)
-        for step in range(self.steps_per_rollout):
-            observation_tensor = self._observations_to_tensor(observations)
-            with torch.no_grad():
-                distribution = self._action_distribution(observation_tensor)
-                actions = distribution.sample()
-                log_probabilities = self._log_probability(distribution, actions)
-                state_values = self.critic_network(observation_tensor).squeeze(-1)
-
-            self.observation_buffer[step] = observation_tensor
-            self.action_buffer[step] = actions
-            self.log_probability_buffer[step] = log_probabilities
-            self.value_buffer[step] = state_values
-
-            actions_numpy = actions.cpu().numpy()
-            # store the raw sample, clip only what the environment sees
-            environment_actions = (
-                actions_numpy
-                if self.is_discrete
-                else np.clip(
-                    actions_numpy, self.action_lower_bound, self.action_upper_bound
-                )
-            )
-            observations, rewards, terminated, truncated, info = self.environment.step(
-                environment_actions
-            )
-
-            rewards = np.asarray(rewards, dtype=np.float32)
-            running_episode_returns += rewards
-            episode_finished = np.logical_or(terminated, truncated)
-
-            # time-limit truncation is not a real terminal: bootstrap from V(final observation)
-            rewards_with_bootstrap = rewards.copy()
-            timed_out = np.logical_and(truncated, np.logical_not(terminated))
-            if timed_out.any():
-                timed_out_environment_indices = np.flatnonzero(timed_out)
-                final_observations = np.stack(
-                    [
-                        np.asarray(
-                            info["final_obs"][environment_index], dtype=np.float32
-                        ).reshape(-1)
-                        for environment_index in timed_out_environment_indices
-                    ]
-                )
-                with torch.no_grad():
-                    final_state_values = self.critic_network(
-                        torch.as_tensor(final_observations, device=self.device)
-                    ).squeeze(-1)
-                rewards_with_bootstrap[timed_out_environment_indices] += (
-                    self.discount_factor * final_state_values.cpu().numpy()
-                )
-
-            self.reward_buffer[step] = rewards_with_bootstrap
-            self.done_buffer[step] = episode_finished
-
-            for environment_index in np.flatnonzero(episode_finished):
-                recent_episode_returns[
-                    number_of_finished_episodes % recent_episodes_window
-                ] = running_episode_returns[environment_index]
-                number_of_finished_episodes += 1
-                running_episode_returns[environment_index] = 0.0
-        return observations, number_of_finished_episodes
-
-    def _compute_generalized_advantages(self, last_observations):
-        with torch.no_grad():
-            last_state_values = (
-                self.critic_network(self._observations_to_tensor(last_observations))
-                .squeeze(-1)
-                .cpu()
-                .numpy()
-            )
-        state_values = (
-            self.value_buffer.cpu().numpy()
-        )  # (steps_per_rollout, number_of_environments)
-
-        last_generalized_advantage = np.zeros(
-            self.number_of_environments, dtype=np.float32
-        )
-        for step in reversed(range(self.steps_per_rollout)):
-            is_not_terminal = 1.0 - self.done_buffer[step]
-            next_state_values = (
-                last_state_values
-                if step == self.steps_per_rollout - 1
-                else state_values[step + 1]
-            )
-            temporal_difference_error = (
-                self.reward_buffer[step]
-                + self.discount_factor * next_state_values * is_not_terminal
-                - state_values[step]
-            )
-            last_generalized_advantage = (
-                temporal_difference_error
-                + self.discount_factor
-                * self.gae_lambda
-                * is_not_terminal
-                * last_generalized_advantage
-            )
-            self.advantage_buffer_numpy[step] = last_generalized_advantage
-
-        self.advantage_buffer.copy_(torch.from_numpy(self.advantage_buffer_numpy))
-        self.return_buffer.copy_(self.advantage_buffer + self.value_buffer)
-
-    # ----------------------------------------------------------------- update
-    def _update_networks(self):
-        for _ in range(self.epochs_per_update):
-            self.shuffled_indices_buffer.copy_(
-                torch.randperm(self.transitions_per_update, device=self.device)
-            )
-
-            for start_index in range(
-                0, self.transitions_per_update, self.minibatch_size
-            ):
-                minibatch_indices = self.shuffled_indices_buffer[
-                    start_index : start_index + self.minibatch_size
-                ]
-                observations = self.flat_observations[minibatch_indices]
-                actions = self.flat_actions[minibatch_indices]
-                old_log_probabilities = self.flat_old_log_probabilities[
-                    minibatch_indices
-                ]
-                advantages = self.flat_advantages[minibatch_indices]
-                returns = self.flat_returns[minibatch_indices]
-
-                distribution = self._action_distribution(observations)
-                new_log_probabilities = self._log_probability(distribution, actions)
-                state_values = self.critic_network(observations).squeeze(-1)
-
-                log_probability_ratio = new_log_probabilities - old_log_probabilities
-                probability_ratio = log_probability_ratio.exp()
-                normalized_advantages = (advantages - advantages.mean()) / (
-                    advantages.std() + 1e-8
-                )
-
-                policy_loss = torch.max(
-                    -normalized_advantages * probability_ratio,
-                    -normalized_advantages
-                    * probability_ratio.clamp(
-                        1 - self.clip_coefficient, 1 + self.clip_coefficient
-                    ),
-                ).mean()
-                value_loss = 0.5 * (state_values - returns).pow(2).mean()
-
-                self.actor_optimizer.zero_grad()
-                policy_loss.backward()
-                self.actor_optimizer.step()
-
-                self.critic_optimizer.zero_grad()
-                value_loss.backward()
-                self.critic_optimizer.step()
-
-        # stats from the last minibatch (one sync per update)
-        return policy_loss.item(), value_loss.item()
-
-    # ------------------------------------------------------------------ train
-    def train(self, total_timesteps: int, recent_episodes_window: int = 20):
-        number_of_updates = total_timesteps // self.transitions_per_update
-        mean_episode_return_per_update = np.zeros(number_of_updates, dtype=np.float32)
-        # ring buffer of the most recent finished-episode returns
-        recent_episode_returns = np.zeros(recent_episodes_window, dtype=np.float32)
-        running_episode_returns = np.zeros(
-            self.number_of_environments, dtype=np.float32
-        )
-        number_of_finished_episodes = 0
-
-        observations, _ = self.environment.reset()
-        progress_bar = tqdm(
-            total=number_of_updates * self.transitions_per_update,
-            desc="Training",
-            unit="step",
-        )
-        for update_index in range(number_of_updates):
-            observations, number_of_finished_episodes = self._collect_rollout(
-                observations,
-                running_episode_returns,
-                recent_episode_returns,
-                number_of_finished_episodes,
-            )
-            self._compute_generalized_advantages(observations)
-            policy_loss, value_loss = self._update_networks()
-
-            if number_of_finished_episodes > 0:
-                mean_episode_return_per_update[update_index] = recent_episode_returns[
-                    : min(number_of_finished_episodes, recent_episodes_window)
-                ].mean()
-            progress_bar.update(self.transitions_per_update)
-            progress_bar.set_postfix(
-                average_return=f"{mean_episode_return_per_update[update_index]:.1f}",
-                policy_loss=f"{policy_loss:.3f}",
-                value_loss=f"{value_loss:.2f}",
-            )
-        progress_bar.close()
-        return mean_episode_return_per_update
-
-    # --------------------------------------------------------------- save/load
-    def save(self, path):
-        torch.save(
-            {
-                "actor": self.actor_network.state_dict(),
-                "critic": self.critic_network.state_dict(),
-                "log_standard_deviation": (
-                    None
-                    if self.log_standard_deviation is None
-                    else self.log_standard_deviation.detach().cpu()
-                ),
-            },
-            path,
-        )
-
-    def load(self, path):
-        checkpoint = torch.load(path, map_location=self.device)
-        self.actor_network.load_state_dict(checkpoint["actor"])
-        self.critic_network.load_state_dict(checkpoint["critic"])
-        if checkpoint["log_standard_deviation"] is not None:
-            self.log_standard_deviation.data.copy_(
-                checkpoint["log_standard_deviation"].to(self.device)
-            )
-
-
 class A2C(Algorithm):
     """Advantage Actor-Critic (synchronous) on a vectorized environment.
 
-    `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset
+    `env` must be a gymnasium VectorEnv created with SAME_STEP autoreset
     (use `make_vectorized_environment`). Supports Discrete actions (categorical
     policy) and Box actions (diagonal Gaussian). All rollout storage is
     preallocated once and reused every update.
 
-    Each update collects `steps_per_rollout` steps from every environment,
+    Each update collects `n_steps` steps from every environment,
     computes Generalized Advantage Estimates (GAE), and takes exactly one
     gradient step on the actor and one on the critic using the whole batch.
+    Network sizes are set Stable-Baselines3-style via `policy_kwargs={"net_arch": [...]}`.
     """
 
     def __init__(
         self,
-        environment: gym.vector.VectorEnv,
-        discount_factor: float = 0.99,
-        gae_lambda: float = 0.95,
-        learning_rate: float = 7e-4,
-        steps_per_rollout: int = 16,
-        hidden_layer_sizes: tuple[int, ...] = (256, 256),
+        env: gym.vector.VectorEnv,
+        learning_rate: float = 0.0007,
+        n_steps: int = 5,
+        gamma: float = 0.99,
+        gae_lambda: float = 1.0,
+        policy_kwargs: dict | None = None,
         device: str | None = None,
     ):
         # With SAME_STEP autoreset, an environment that finishes an episode is reset
         # immediately inside the same step() call, and the last observation of the
         # finished episode is returned in info["final_obs"]. The rollout code relies on this.
         autoreset_mode_enum = getattr(gym.vector, "AutoresetMode", None)
-        autoreset_mode = environment.metadata.get("autoreset_mode")
+        autoreset_mode = env.metadata.get("autoreset_mode")
         if autoreset_mode_enum is None or autoreset_mode not in (
             autoreset_mode_enum.SAME_STEP,
             "SameStep",
@@ -484,20 +110,25 @@ class A2C(Algorithm):
                 "Create it with make_vectorized_environment(...)."
             )
 
-        self.environment = environment
-        self.number_of_environments = environment.num_envs
-        self.discount_factor = discount_factor
+        self.environment = env
+        self.number_of_environments = env.num_envs
+        self.discount_factor = gamma
         self.gae_lambda = gae_lambda
-        self.steps_per_rollout = steps_per_rollout
-        self.transitions_per_update = steps_per_rollout * self.number_of_environments
+        self.steps_per_rollout = n_steps
+        self.transitions_per_update = n_steps * self.number_of_environments
         self.device = torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
 
-        observation_space = environment.single_observation_space
-        action_space = environment.single_action_space
+        observation_space = env.single_observation_space
+        action_space = env.single_action_space
         observation_dimension = int(np.prod(observation_space.shape))
         self.is_discrete = isinstance(action_space, gym.spaces.Discrete)
+
+        # Hidden layer sizes follow the Stable-Baselines3 convention: policy_kwargs={"net_arch": [...]}
+        actor_hidden_layer_sizes, critic_hidden_layer_sizes = (
+            resolve_network_architecture(policy_kwargs, (64, 64), "vf")
+        )
 
         # ---- networks
         # The actor outputs action logits (discrete) or the Gaussian mean (continuous).
@@ -507,7 +138,7 @@ class A2C(Algorithm):
             self.actor_network = multilayer_perceptron(
                 observation_dimension,
                 action_dimension,
-                hidden_layer_sizes,
+                actor_hidden_layer_sizes,
             ).to(self.device)
             self.log_standard_deviation = None
             actor_parameters = list(self.actor_network.parameters())
@@ -516,7 +147,7 @@ class A2C(Algorithm):
             self.actor_network = multilayer_perceptron(
                 observation_dimension,
                 action_dimension,
-                hidden_layer_sizes,
+                actor_hidden_layer_sizes,
             ).to(self.device)
             self.log_standard_deviation = nn.Parameter(
                 torch.zeros(action_dimension, device=self.device)
@@ -530,7 +161,7 @@ class A2C(Algorithm):
         self.critic_network = multilayer_perceptron(
             observation_dimension,
             1,
-            hidden_layer_sizes,
+            critic_hidden_layer_sizes,
         ).to(self.device)
 
         # One optimizer per network, so each network is updated only by its own loss.
@@ -541,9 +172,9 @@ class A2C(Algorithm):
             self.critic_network.parameters(), lr=learning_rate, eps=1e-5
         )
 
-        # ---- preallocated rollout buffers, shape (steps_per_rollout, number_of_environments, ...)
+        # ---- preallocated rollout buffers, shape (n_steps, number_of_environments, ...)
         float32_tensor_options = {"dtype": torch.float32, "device": self.device}
-        rollout_shape = (steps_per_rollout, self.number_of_environments)
+        rollout_shape = (n_steps, self.number_of_environments)
         self.observation_buffer = torch.zeros(
             rollout_shape + (observation_dimension,), **float32_tensor_options
         )
@@ -564,7 +195,7 @@ class A2C(Algorithm):
         self.done_buffer = np.zeros(rollout_shape, dtype=np.float32)
         self.advantage_buffer_numpy = np.zeros(rollout_shape, dtype=np.float32)
 
-        # Flat (steps_per_rollout * number_of_environments, ...) views that share storage
+        # Flat (n_steps * number_of_environments, ...) views that share storage
         # with the buffers above. The update uses the whole batch at once, so no shuffling
         # or minibatch indexing is needed.
         self.flat_observations = self.observation_buffer.view(
@@ -630,7 +261,7 @@ class A2C(Algorithm):
         recent_episode_returns,
         number_of_finished_episodes,
     ):
-        """Fill the buffers with steps_per_rollout x number_of_environments transitions."""
+        """Fill the buffers with n_steps x number_of_environments transitions."""
         recent_episodes_window = len(recent_episode_returns)
         for step in range(self.steps_per_rollout):
             observation_tensor = self._observations_to_tensor(observations)
@@ -728,7 +359,7 @@ class A2C(Algorithm):
         # One device-to-host transfer of all the stored value estimates.
         state_values = (
             self.value_buffer.cpu().numpy()
-        )  # (steps_per_rollout, number_of_environments)
+        )  # (n_steps, number_of_environments)
 
         # Walk backwards through time so each step can reuse the advantage of the following step.
         last_generalized_advantage = np.zeros(
@@ -865,15 +496,429 @@ class A2C(Algorithm):
             )
 
 
-# The actor predicts a log standard deviation; clamping it keeps the policy numerically stable.
-MINIMUM_LOG_STANDARD_DEVIATION = -20.0
-MAXIMUM_LOG_STANDARD_DEVIATION = 2.0
+class PPO(Algorithm):
+    """PPO-Clip with GAE on a vectorized environment.
+
+    `env` must be a gymnasium VectorEnv created with SAME_STEP autoreset
+    (use `make_vectorized_environment`). Supports Discrete actions (categorical
+    policy) and Box actions (diagonal Gaussian). All rollout/minibatch storage
+    is preallocated once and reused every update.
+
+    One update uses `n_steps * number_of_environments` transitions,
+    split into minibatches of `batch_size` (which must divide that number).
+    Network sizes are set Stable-Baselines3-style via `policy_kwargs={"net_arch": [...]}`.
+    """
+
+    def __init__(
+        self,
+        env: gym.vector.VectorEnv,
+        learning_rate: float = 0.0003,
+        n_steps: int = 2048,
+        batch_size: int = 64,
+        n_epochs: int = 10,
+        gamma: float = 0.99,
+        gae_lambda: float = 0.95,
+        clip_range: float = 0.2,
+        policy_kwargs: dict | None = None,
+        device: str | None = None,
+    ):
+        autoreset_mode_enum = getattr(gym.vector, "AutoresetMode", None)
+        autoreset_mode = env.metadata.get("autoreset_mode")
+        if autoreset_mode_enum is None or autoreset_mode not in (
+            autoreset_mode_enum.SAME_STEP,
+            "SameStep",
+        ):
+            raise ValueError(
+                "PPO needs a vector env with SAME_STEP autoreset (gymnasium >= 1.1). "
+                "Create it with make_vectorized_environment(...)."
+            )
+
+        self.environment = env
+        self.number_of_environments = env.num_envs
+        self.discount_factor = gamma
+        self.gae_lambda = gae_lambda
+        self.clip_coefficient = clip_range
+        self.learning_rate = learning_rate
+        self.steps_per_rollout = n_steps
+        self.transitions_per_update = n_steps * self.number_of_environments
+        assert self.transitions_per_update % batch_size == 0, (
+            f"n_steps * number_of_environments ({self.transitions_per_update}) "
+            f"must be divisible by batch_size ({batch_size})"
+        )
+        self.minibatch_size = batch_size
+        self.epochs_per_update = n_epochs
+        self.device = torch.device(
+            device or ("cuda" if torch.cuda.is_available() else "cpu")
+        )
+
+        observation_space = env.single_observation_space
+        action_space = env.single_action_space
+        observation_dimension = int(np.prod(observation_space.shape))
+        self.is_discrete = isinstance(action_space, gym.spaces.Discrete)
+
+        # Hidden layer sizes follow the Stable-Baselines3 convention: policy_kwargs={"net_arch": [...]}
+        actor_hidden_layer_sizes, critic_hidden_layer_sizes = (
+            resolve_network_architecture(policy_kwargs, (64, 64), "vf")
+        )
+
+        # ---- networks
+        if self.is_discrete:
+            action_dimension = int(action_space.n)
+            self.actor_network = multilayer_perceptron(
+                observation_dimension,
+                action_dimension,
+                actor_hidden_layer_sizes,
+            ).to(self.device)
+            self.log_standard_deviation = None
+            actor_parameters = list(self.actor_network.parameters())
+        else:
+            action_dimension = int(np.prod(action_space.shape))
+            self.actor_network = multilayer_perceptron(
+                observation_dimension,
+                action_dimension,
+                actor_hidden_layer_sizes,
+            ).to(self.device)
+            self.log_standard_deviation = nn.Parameter(
+                torch.zeros(action_dimension, device=self.device)
+            )
+            self.action_lower_bound = action_space.low
+            self.action_upper_bound = action_space.high
+            actor_parameters = list(self.actor_network.parameters()) + [
+                self.log_standard_deviation
+            ]
+        self.critic_network = multilayer_perceptron(
+            observation_dimension,
+            1,
+            critic_hidden_layer_sizes,
+        ).to(self.device)
+        self.actor_optimizer = torch.optim.Adam(
+            actor_parameters, lr=learning_rate, eps=1e-5
+        )
+        self.critic_optimizer = torch.optim.Adam(
+            self.critic_network.parameters(), lr=learning_rate, eps=1e-5
+        )
+
+        # ---- preallocated rollout buffers, shape (n_steps, number_of_environments, ...)
+        float32_tensor_options = {"dtype": torch.float32, "device": self.device}
+        rollout_shape = (n_steps, self.number_of_environments)
+        self.observation_buffer = torch.zeros(
+            rollout_shape + (observation_dimension,), **float32_tensor_options
+        )
+        if self.is_discrete:
+            self.action_buffer = torch.zeros(
+                rollout_shape, dtype=torch.long, device=self.device
+            )
+        else:
+            self.action_buffer = torch.zeros(
+                rollout_shape + (action_dimension,), **float32_tensor_options
+            )
+        self.log_probability_buffer = torch.zeros(
+            rollout_shape, **float32_tensor_options
+        )
+        self.value_buffer = torch.zeros(rollout_shape, **float32_tensor_options)
+        self.advantage_buffer = torch.zeros(rollout_shape, **float32_tensor_options)
+        self.return_buffer = torch.zeros(rollout_shape, **float32_tensor_options)
+        self.shuffled_indices_buffer = torch.arange(
+            self.transitions_per_update, device=self.device
+        )
+        # rewards / dones are written every step: keep them on CPU (no GPU syncs)
+        self.reward_buffer = np.zeros(rollout_shape, dtype=np.float32)
+        self.done_buffer = np.zeros(rollout_shape, dtype=np.float32)
+        self.advantage_buffer_numpy = np.zeros(rollout_shape, dtype=np.float32)
+
+        # flat (n_steps * number_of_environments, ...) views sharing storage
+        self.flat_observations = self.observation_buffer.view(
+            self.transitions_per_update, observation_dimension
+        )
+        self.flat_actions = self.action_buffer.view(
+            (self.transitions_per_update,) + self.action_buffer.shape[2:]
+        )
+        self.flat_old_log_probabilities = self.log_probability_buffer.view(-1)
+        self.flat_advantages = self.advantage_buffer.view(-1)
+        self.flat_returns = self.return_buffer.view(-1)
+
+    # ------------------------------------------------------------------ utils
+    def _observations_to_tensor(self, observations) -> torch.Tensor:
+        """(number_of_environments, *observation_shape) numpy -> (number_of_environments, observation_dimension) tensor."""
+        return torch.as_tensor(
+            np.asarray(observations, dtype=np.float32).reshape(
+                self.number_of_environments, -1
+            ),
+            device=self.device,
+        )
+
+    def _action_distribution(self, observations: torch.Tensor):
+        actor_output = self.actor_network(observations)
+        if self.is_discrete:
+            return Categorical(logits=actor_output)
+        return Normal(actor_output, self.log_standard_deviation.exp())
+
+    def _log_probability(self, distribution, actions: torch.Tensor) -> torch.Tensor:
+        log_probabilities = distribution.log_prob(actions)
+        return log_probabilities if self.is_discrete else log_probabilities.sum(-1)
+
+    def act(self, observation, deterministic: bool = False):
+        """Pick an action for a single (non-vectorized) observation."""
+        with torch.no_grad():
+            observation_tensor = torch.as_tensor(
+                np.asarray(observation, dtype=np.float32).reshape(-1),
+                device=self.device,
+            )
+            distribution = self._action_distribution(observation_tensor)
+            if deterministic:
+                action = (
+                    distribution.probs.argmax()
+                    if self.is_discrete
+                    else distribution.mean
+                )
+            else:
+                action = distribution.sample()
+        if self.is_discrete:
+            return int(action.item())
+        return np.clip(
+            action.cpu().numpy(), self.action_lower_bound, self.action_upper_bound
+        )
+
+    # ---------------------------------------------------------------- rollout
+    def _collect_rollout(
+        self,
+        observations,
+        running_episode_returns,
+        recent_episode_returns,
+        number_of_finished_episodes,
+    ):
+        """Fill the buffers with n_steps x number_of_environments transitions."""
+        recent_episodes_window = len(recent_episode_returns)
+        for step in range(self.steps_per_rollout):
+            observation_tensor = self._observations_to_tensor(observations)
+            with torch.no_grad():
+                distribution = self._action_distribution(observation_tensor)
+                actions = distribution.sample()
+                log_probabilities = self._log_probability(distribution, actions)
+                state_values = self.critic_network(observation_tensor).squeeze(-1)
+
+            self.observation_buffer[step] = observation_tensor
+            self.action_buffer[step] = actions
+            self.log_probability_buffer[step] = log_probabilities
+            self.value_buffer[step] = state_values
+
+            actions_numpy = actions.cpu().numpy()
+            # store the raw sample, clip only what the environment sees
+            environment_actions = (
+                actions_numpy
+                if self.is_discrete
+                else np.clip(
+                    actions_numpy, self.action_lower_bound, self.action_upper_bound
+                )
+            )
+            observations, rewards, terminated, truncated, info = self.environment.step(
+                environment_actions
+            )
+
+            rewards = np.asarray(rewards, dtype=np.float32)
+            running_episode_returns += rewards
+            episode_finished = np.logical_or(terminated, truncated)
+
+            # time-limit truncation is not a real terminal: bootstrap from V(final observation)
+            rewards_with_bootstrap = rewards.copy()
+            timed_out = np.logical_and(truncated, np.logical_not(terminated))
+            if timed_out.any():
+                timed_out_environment_indices = np.flatnonzero(timed_out)
+                final_observations = np.stack(
+                    [
+                        np.asarray(
+                            info["final_obs"][environment_index], dtype=np.float32
+                        ).reshape(-1)
+                        for environment_index in timed_out_environment_indices
+                    ]
+                )
+                with torch.no_grad():
+                    final_state_values = self.critic_network(
+                        torch.as_tensor(final_observations, device=self.device)
+                    ).squeeze(-1)
+                rewards_with_bootstrap[timed_out_environment_indices] += (
+                    self.discount_factor * final_state_values.cpu().numpy()
+                )
+
+            self.reward_buffer[step] = rewards_with_bootstrap
+            self.done_buffer[step] = episode_finished
+
+            for environment_index in np.flatnonzero(episode_finished):
+                recent_episode_returns[
+                    number_of_finished_episodes % recent_episodes_window
+                ] = running_episode_returns[environment_index]
+                number_of_finished_episodes += 1
+                running_episode_returns[environment_index] = 0.0
+        return observations, number_of_finished_episodes
+
+    def _compute_generalized_advantages(self, last_observations):
+        with torch.no_grad():
+            last_state_values = (
+                self.critic_network(self._observations_to_tensor(last_observations))
+                .squeeze(-1)
+                .cpu()
+                .numpy()
+            )
+        state_values = (
+            self.value_buffer.cpu().numpy()
+        )  # (n_steps, number_of_environments)
+
+        last_generalized_advantage = np.zeros(
+            self.number_of_environments, dtype=np.float32
+        )
+        for step in reversed(range(self.steps_per_rollout)):
+            is_not_terminal = 1.0 - self.done_buffer[step]
+            next_state_values = (
+                last_state_values
+                if step == self.steps_per_rollout - 1
+                else state_values[step + 1]
+            )
+            temporal_difference_error = (
+                self.reward_buffer[step]
+                + self.discount_factor * next_state_values * is_not_terminal
+                - state_values[step]
+            )
+            last_generalized_advantage = (
+                temporal_difference_error
+                + self.discount_factor
+                * self.gae_lambda
+                * is_not_terminal
+                * last_generalized_advantage
+            )
+            self.advantage_buffer_numpy[step] = last_generalized_advantage
+
+        self.advantage_buffer.copy_(torch.from_numpy(self.advantage_buffer_numpy))
+        self.return_buffer.copy_(self.advantage_buffer + self.value_buffer)
+
+    # ----------------------------------------------------------------- update
+    def _update_networks(self):
+        for _ in range(self.epochs_per_update):
+            self.shuffled_indices_buffer.copy_(
+                torch.randperm(self.transitions_per_update, device=self.device)
+            )
+
+            for start_index in range(
+                0, self.transitions_per_update, self.minibatch_size
+            ):
+                minibatch_indices = self.shuffled_indices_buffer[
+                    start_index : start_index + self.minibatch_size
+                ]
+                observations = self.flat_observations[minibatch_indices]
+                actions = self.flat_actions[minibatch_indices]
+                old_log_probabilities = self.flat_old_log_probabilities[
+                    minibatch_indices
+                ]
+                advantages = self.flat_advantages[minibatch_indices]
+                returns = self.flat_returns[minibatch_indices]
+
+                distribution = self._action_distribution(observations)
+                new_log_probabilities = self._log_probability(distribution, actions)
+                state_values = self.critic_network(observations).squeeze(-1)
+
+                log_probability_ratio = new_log_probabilities - old_log_probabilities
+                probability_ratio = log_probability_ratio.exp()
+                normalized_advantages = (advantages - advantages.mean()) / (
+                    advantages.std() + 1e-8
+                )
+
+                policy_loss = torch.max(
+                    -normalized_advantages * probability_ratio,
+                    -normalized_advantages
+                    * probability_ratio.clamp(
+                        1 - self.clip_coefficient, 1 + self.clip_coefficient
+                    ),
+                ).mean()
+                value_loss = 0.5 * (state_values - returns).pow(2).mean()
+
+                self.actor_optimizer.zero_grad()
+                policy_loss.backward()
+                self.actor_optimizer.step()
+
+                self.critic_optimizer.zero_grad()
+                value_loss.backward()
+                self.critic_optimizer.step()
+
+        # stats from the last minibatch (one sync per update)
+        return policy_loss.item(), value_loss.item()
+
+    # ------------------------------------------------------------------ train
+    def train(self, total_timesteps: int, recent_episodes_window: int = 20):
+        number_of_updates = total_timesteps // self.transitions_per_update
+        if number_of_updates == 0:
+            raise ValueError(
+                f"total_timesteps ({total_timesteps}) is smaller than one update "
+                f"({self.transitions_per_update} = n_steps * number_of_environments), "
+                "so no training would happen. Increase total_timesteps or reduce "
+                "n_steps / number_of_environments."
+            )
+        mean_episode_return_per_update = np.full(
+            number_of_updates, np.nan, dtype=np.float32
+        )
+        # ring buffer of the most recent finished-episode returns
+        recent_episode_returns = np.zeros(recent_episodes_window, dtype=np.float32)
+        running_episode_returns = np.zeros(
+            self.number_of_environments, dtype=np.float32
+        )
+        number_of_finished_episodes = 0
+
+        observations, _ = self.environment.reset()
+        progress_bar = tqdm(
+            total=number_of_updates * self.transitions_per_update,
+            desc="Training",
+            unit="step",
+        )
+        for update_index in range(number_of_updates):
+            observations, number_of_finished_episodes = self._collect_rollout(
+                observations,
+                running_episode_returns,
+                recent_episode_returns,
+                number_of_finished_episodes,
+            )
+            self._compute_generalized_advantages(observations)
+            policy_loss, value_loss = self._update_networks()
+
+            if number_of_finished_episodes > 0:
+                mean_episode_return_per_update[update_index] = recent_episode_returns[
+                    : min(number_of_finished_episodes, recent_episodes_window)
+                ].mean()
+            progress_bar.update(self.transitions_per_update)
+            progress_bar.set_postfix(
+                average_return=f"{mean_episode_return_per_update[update_index]:.1f}",
+                policy_loss=f"{policy_loss:.3f}",
+                value_loss=f"{value_loss:.2f}",
+            )
+        progress_bar.close()
+        return mean_episode_return_per_update
+
+    # --------------------------------------------------------------- save/load
+    def save(self, path):
+        torch.save(
+            {
+                "actor": self.actor_network.state_dict(),
+                "critic": self.critic_network.state_dict(),
+                "log_standard_deviation": (
+                    None
+                    if self.log_standard_deviation is None
+                    else self.log_standard_deviation.detach().cpu()
+                ),
+            },
+            path,
+        )
+
+    def load(self, path):
+        checkpoint = torch.load(path, map_location=self.device)
+        self.actor_network.load_state_dict(checkpoint["actor"])
+        self.critic_network.load_state_dict(checkpoint["critic"])
+        if checkpoint["log_standard_deviation"] is not None:
+            self.log_standard_deviation.data.copy_(
+                checkpoint["log_standard_deviation"].to(self.device)
+            )
 
 
 class SAC(Algorithm):
     """Soft Actor-Critic with automatic entropy tuning, on a vectorized environment.
 
-    `environment` must be a gymnasium VectorEnv created with SAME_STEP autoreset
+    `env` must be a gymnasium VectorEnv created with SAME_STEP autoreset
     (use `make_vectorized_environment`) and must have a continuous (Box) action space.
 
     The policy outputs a tanh-squashed Gaussian, so actions are always inside the
@@ -884,25 +929,26 @@ class SAC(Algorithm):
     All transitions live in a replay buffer that is preallocated once on the device.
     After every step of the vectorized environment, `number_of_environments` gradient
     updates are made, i.e. one update per collected transition.
+    Network sizes are set Stable-Baselines3-style via `policy_kwargs={"net_arch": [...]}`.
     """
 
     def __init__(
         self,
-        environment: gym.vector.VectorEnv,
-        discount_factor: float = 0.99,
-        learning_rate: float = 3e-4,
-        replay_buffer_size: int = 1_000_000,
-        minibatch_size: int = 256,
-        soft_update_coefficient: float = 0.005,
-        random_exploration_steps: int = 5_000,
-        hidden_layer_sizes: tuple[int, ...] = (256, 256),
+        env: gym.vector.VectorEnv,
+        learning_rate: float = 0.0003,
+        buffer_size: int = 1_000_000,
+        learning_starts: int = 100,
+        batch_size: int = 256,
+        tau: float = 0.005,
+        gamma: float = 0.99,
+        policy_kwargs: dict | None = None,
         device: str | None = None,
     ):
         # With SAME_STEP autoreset, an environment that finishes an episode is reset
         # immediately inside the same step() call, and the last observation of the
         # finished episode is returned in info["final_obs"]. The rollout code relies on this.
         autoreset_mode_enum = getattr(gym.vector, "AutoresetMode", None)
-        autoreset_mode = environment.metadata.get("autoreset_mode")
+        autoreset_mode = env.metadata.get("autoreset_mode")
         if autoreset_mode_enum is None or autoreset_mode not in (
             autoreset_mode_enum.SAME_STEP,
             "SameStep",
@@ -911,24 +957,24 @@ class SAC(Algorithm):
                 "SAC needs a vector env with SAME_STEP autoreset (gymnasium >= 1.1). "
                 "Create it with make_vectorized_environment(...)."
             )
-        action_space = environment.single_action_space
+        action_space = env.single_action_space
         if not isinstance(action_space, gym.spaces.Box):
             raise TypeError(
                 "This SAC implementation only supports continuous (Box) action spaces."
             )
 
-        self.environment = environment
-        self.number_of_environments = environment.num_envs
-        self.discount_factor = discount_factor
-        self.replay_buffer_size = replay_buffer_size
-        self.minibatch_size = minibatch_size
-        self.soft_update_coefficient = soft_update_coefficient
-        self.random_exploration_steps = random_exploration_steps
+        self.environment = env
+        self.number_of_environments = env.num_envs
+        self.discount_factor = gamma
+        self.replay_buffer_size = buffer_size
+        self.minibatch_size = batch_size
+        self.soft_update_coefficient = tau
+        self.random_exploration_steps = learning_starts
         self.device = torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
 
-        observation_dimension = int(np.prod(environment.single_observation_space.shape))
+        observation_dimension = int(np.prod(env.single_observation_space.shape))
         action_dimension = int(np.prod(action_space.shape))
 
         # The policy works in the normalized range [-1, 1]; these map it to the real bounds.
@@ -936,18 +982,25 @@ class SAC(Algorithm):
         self.action_center = (action_space.high + action_space.low) / 2.0
         self.action_scale = (action_space.high - action_space.low) / 2.0
 
+        # Hidden layer sizes follow the Stable-Baselines3 convention: policy_kwargs={"net_arch": [...]}
+        actor_hidden_layer_sizes, critic_hidden_layer_sizes = (
+            resolve_network_architecture(policy_kwargs, (256, 256), "qf")
+        )
+
         # ---- networks
         # The actor outputs the mean and the log standard deviation of the Gaussian
         # (hence 2 * action_dimension outputs) before the tanh squashing.
         self.actor_network = multilayer_perceptron(
-            observation_dimension, 2 * action_dimension, hidden_layer_sizes
+            observation_dimension, 2 * action_dimension, actor_hidden_layer_sizes
         ).to(self.device)
         # Two independent critics Q1(s, a) and Q2(s, a); taking the minimum of the two
         # counters the tendency of Q-learning to overestimate values.
         self.critic_networks = nn.ModuleList(
             [
                 multilayer_perceptron(
-                    observation_dimension + action_dimension, 1, hidden_layer_sizes
+                    observation_dimension + action_dimension,
+                    1,
+                    critic_hidden_layer_sizes,
                 )
                 for _ in range(2)
             ]
@@ -979,19 +1032,17 @@ class SAC(Algorithm):
         # ---- preallocated replay buffer, one row per stored transition
         float32_tensor_options = {"dtype": torch.float32, "device": self.device}
         self.observation_buffer = torch.zeros(
-            (replay_buffer_size, observation_dimension), **float32_tensor_options
+            (buffer_size, observation_dimension), **float32_tensor_options
         )
         self.action_buffer = torch.zeros(
-            (replay_buffer_size, action_dimension), **float32_tensor_options
+            (buffer_size, action_dimension), **float32_tensor_options
         )
-        self.reward_buffer = torch.zeros(replay_buffer_size, **float32_tensor_options)
+        self.reward_buffer = torch.zeros(buffer_size, **float32_tensor_options)
         self.next_observation_buffer = torch.zeros(
-            (replay_buffer_size, observation_dimension), **float32_tensor_options
+            (buffer_size, observation_dimension), **float32_tensor_options
         )
         # 1.0 only when the episode really ended (a time-limit truncation is NOT a termination).
-        self.termination_buffer = torch.zeros(
-            replay_buffer_size, **float32_tensor_options
-        )
+        self.termination_buffer = torch.zeros(buffer_size, **float32_tensor_options)
         # The buffer is circular: once it is full, the oldest transitions are overwritten.
         self.replay_write_position = 0
         self.replay_size = 0
@@ -1001,7 +1052,7 @@ class SAC(Algorithm):
         )
         # Preallocated storage for the random indices of every sampled minibatch.
         self.sampled_indices_buffer = torch.zeros(
-            minibatch_size, dtype=torch.long, device=self.device
+            batch_size, dtype=torch.long, device=self.device
         )
 
     # ------------------------------------------------------------------ utils
