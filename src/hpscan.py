@@ -86,7 +86,7 @@ def run_single_training(
     model = algorithm_class(environment, **constructor_arguments)
     # PPO and A2C return one value per update, SAC one value per vectorized step;
     # in all cases the mean recent episode return is logged once per entry.
-    logged_returns = model.train(total_timesteps=total_timesteps)
+    logged_returns = model.train(total_timesteps=total_timesteps, show_plot=False)
     environment.close()
 
     number_of_final_entries = max(
