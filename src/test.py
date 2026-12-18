@@ -15,16 +15,11 @@ ALGORITHMS: dict[Any, Algorithm] = {
 
 parser = argparse.ArgumentParser(description="Training RL Agent")
 parser.add_argument("--algo", type=str, choices=["a2c", "ppo", "sac"])
-parser.add_argument("--sb3", action="store_true")
 
 args = parser.parse_args()
 
 with open(f"config/{args.algo}/config_test.yaml") as file:
     config = safe_load(file)
-
-config["algorithm"]["hidden_layer_sizes"] = tuple(
-    config["algorithm"]["hidden_layer_sizes"]
-)
 
 env = gym.make_vec(
     config["environment"]["id"],

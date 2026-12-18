@@ -22,11 +22,15 @@ def main():
     with open(f"config/{args.algo}/config_train.yaml") as file:
         config = safe_load(file)
 
+    id = config["environment"].pop("id")
+    num_envs = config["environment"].pop("number_of_environments")
+    vectorization_mode = config["environment"].pop("vectorization_mode")
     env = gym.make_vec(
-        config["environment"]["id"],
-        num_envs=config["environment"]["number_of_environments"],
-        vectorization_mode=config["environment"]["vectorization_mode"],
+        id=id,
+        num_envs=num_envs,
+        vectorization_mode=vectorization_mode,
         vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
+        **config["environment"]
     )
 
     model = ALGORITHMS[args.algo](env, **config["algorithm"])
