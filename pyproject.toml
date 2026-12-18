@@ -21,7 +21,7 @@ torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
 cmd = "python src/train{% if sb3 == 'sb3' %}_sb3{% endif %}.py --algo {{ algo }}"
 args = [
     { arg = "algo", choices = ["a2c", "ppo", "sac"] },
-    { arg = "sb3", choices = ["", "sb3"] }
+    { arg = "sb3", choices = ["", "sb3"], default = "" }
 ]
 
 [tool.pixi.tasks.test]
