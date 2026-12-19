@@ -82,7 +82,7 @@ print(
 )
 
 # ---- save the reward vectors (one row per episode, NaN after the episode ended)
-np.save(REWARDS_PATH, reward_matrix)
+np.save(test_results / REWARDS_PATH, reward_matrix)
 print(f"Saved the rewards to {REWARDS_PATH} (shape {reward_matrix.shape})")
 
 # ---- save the plot: mean reward per step with a band of one standard deviation
