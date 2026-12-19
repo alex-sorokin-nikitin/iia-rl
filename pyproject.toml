@@ -18,22 +18,22 @@ iia_rl = { path = ".", editable = true }
 torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
 
 [tool.pixi.tasks.train]
-cmd = "python src/train{% if sb3 == 'sb3' %}_sb3{% endif %}.py --algo {{ algo }}"
+cmd = "python src/train{% if sb3 == 'sb3' %}_sb3{% endif %}.py --algorithm {{ algorithm }}"
 args = [
-    { arg = "algo", choices = ["a2c", "ppo", "sac"] },
+    { arg = "algorithm", choices = ["a2c", "ppo", "sac"] },
     { arg = "sb3", choices = ["", "sb3"], default = "" }
 ]
 
 [tool.pixi.tasks.test]
-cmd = "python src/test.py --algo {{ algo }}"
+cmd = "python src/test.py --algorithm {{ algorithm }}"
 args = [
-    { arg = "algo", choices = ["a2c", "ppo", "sac"] }
+    { arg = "algorithm", choices = ["a2c", "ppo", "sac"] }
 ]
 
 [tool.pixi.tasks.hpscan]
-cmd = "python src/hpscan.py --algorithm {{ algo }}"
+cmd = "python src/hpscan.py --algorithm {{ algorithm }}"
 args = [
-    { arg = "algo", choices = ["a2c", "ppo", "sac"] }
+    { arg = "algorithm", choices = ["a2c", "ppo", "sac"] }
 ]
 
 [tool.pixi.dependencies]

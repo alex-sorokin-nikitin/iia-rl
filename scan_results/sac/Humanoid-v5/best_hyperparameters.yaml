@@ -1,0 +1,26 @@
+algorithm: sac
+best_score: 345.1942443847656
+hyperparameters:
+  gamma: 0.98
+  learning_rate: 0.001
+  buffer_size: 2000000
+  batch_size: 512
+  tau: 0.005
+  learning_starts: 10000
+  policy_kwargs:
+    net_arch:
+    - 256
+    - 256
+scanned_values:
+  learning_rate:
+  - 3.0e-05
+  - 0.0001
+  - 0.0003
+  - 0.0005
+  - 0.001
+  gamma:
+  - 0.98
+  - 0.985
+  - 0.99
+  - 0.995
+  - 0.999

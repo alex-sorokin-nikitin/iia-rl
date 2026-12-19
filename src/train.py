@@ -15,11 +15,12 @@ ALGORITHMS: dict[Any, Algorithm] = {
 
 def main():
     parser = argparse.ArgumentParser(description="Training RL Agent")
-    parser.add_argument("--algo", type=str, choices=["a2c", "ppo", "sac"])
+    parser.add_argument("--algorithm", type=str, choices=["a2c", "ppo", "sac"])
+    parser.add_argument("--config", type=str, default="config_train")
 
     args = parser.parse_args()
 
-    with open(f"config/{args.algo}/config_train.yaml") as file:
+    with open(f"config/{args.algorithm}/{args.config}.yaml") as file:
         config = safe_load(file)
 
     id = config["environment"].pop("id")
@@ -30,15 +31,15 @@ def main():
         num_envs=num_envs,
         vectorization_mode=vectorization_mode,
         vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
-        **config["environment"]
+        **config["environment"],
     )
 
-    model = ALGORITHMS[args.algo](env, **config["algorithm"])
+    model = ALGORITHMS[args.algorithm](env, **config["algorithm"])
 
     model.train(
         total_timesteps=config["training"]["total_timesteps"],
         seed=config["training"]["seed"],
-        reward_threshold=2000,
+        reward_threshold=config["training"]["reward_threshold"],
         show_plot=True,
     )
 

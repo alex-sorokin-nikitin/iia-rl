@@ -1,15 +1,14 @@
 """Grid scan of hyperparameters for PPO, A2C or SAC.
 
 Examples:
-    python hyperparameter_scan.py --algorithm ppo --scan learning_rate clip_coefficient
-    python hyperparameter_scan.py --algorithm sac --scan learning_rate
-    python hyperparameter_scan.py --algorithm a2c          # scans every hyperparameter
+    python hyperparameter_scan.py --algorithm ppo --env-id CartPole-v1 --scan learning_rate clip_range
+    python hyperparameter_scan.py --algorithm sac --scan learning_rate --env-id Pendulum-v1
+    python hyperparameter_scan.py --algorithm a2c --env-id CartPole-v1   # scans every hyperparameter
 """
 
 import argparse
 import itertools
 import math
-import os
 import warnings
 from pathlib import Path
 
@@ -18,8 +17,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import yaml
-
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 ALGORITHM_NAMES = ("ppo", "a2c", "sac")
 # A full scan of many hyperparameters multiplies the number of runs; warn above this size.
@@ -46,9 +43,15 @@ def parse_arguments() -> argparse.Namespace:
         "If omitted, every hyperparameter is scanned.",
     )
     parser.add_argument(
+        "--env-id",
+        required=True,
+        metavar="ENVIRONMENT_ID",
+        help="Gymnasium environment id to train on (e.g. CartPole-v1 or Pendulum-v1)",
+    )
+    parser.add_argument(
         "--config",
-        default="config_scan.yaml",
-        help="path of the YAML configuration file (default: config_scan.yaml)",
+        default="config_hpscan.yaml",
+        help="path of the YAML configuration file (default: config_hpscan.yaml)",
     )
     return parser.parse_args()
 
@@ -62,6 +65,7 @@ def get_algorithm_class(algorithm_name: str):
 
 def run_single_training(
     algorithm_class,
+    environment_id: str,
     environment_configuration: dict,
     hyperparameters: dict,
     total_timesteps: int,
@@ -73,20 +77,19 @@ def run_single_training(
     np.random.seed(seed)
 
     environment = gym.make_vec(
-        environment_configuration["id"],
+        environment_id,
         num_envs=environment_configuration["number_of_environments"],
         vectorization_mode=environment_configuration["vectorization_mode"],
         vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
     )
-    # YAML has no tuples, so lists such as hidden_layer_sizes are converted here.
-    constructor_arguments = {
-        name: tuple(value) if isinstance(value, list) else value
-        for name, value in hyperparameters.items()
-    }
-    model = algorithm_class(environment, **constructor_arguments)
+    model = algorithm_class(environment, **hyperparameters)
     # PPO and A2C return one value per update, SAC one value per vectorized step;
     # in all cases the mean recent episode return is logged once per entry.
-    logged_returns = model.train(total_timesteps=total_timesteps, show_plot=False)
+    logged_returns = model.train(
+        total_timesteps=total_timesteps,
+        show_plot=False,
+        seed=seed,
+    )
     environment.close()
 
     number_of_final_entries = max(
@@ -108,6 +111,7 @@ def format_value(value) -> str:
 
 def run_scan(
     algorithm_class,
+    environment_id: str,
     configuration: dict,
     scanned_names: list[str],
     scanned_values: list[list],
@@ -137,6 +141,7 @@ def run_scan(
             try:
                 score = run_single_training(
                     algorithm_class,
+                    environment_id,
                     configuration["environment"],
                     hyperparameters,
                     scan_settings["total_timesteps"],
@@ -289,12 +294,24 @@ def report_best_hyperparameters(
     print(f"\nSaved to {output_path}")
 
 
+def validate_environment(algorithm_name: str, environment_id: str) -> None:
+    """Fail fast (before any training) if the environment cannot be used with the algorithm."""
+    environment = gym.make(environment_id)  # raises immediately for an unknown id
+    is_continuous = isinstance(environment.action_space, gym.spaces.Box)
+    environment.close()
+    if algorithm_name == "sac" and not is_continuous:
+        raise SystemExit(
+            f"SAC needs a continuous (Box) action space, but {environment_id} is not continuous."
+        )
+
+
 def main() -> None:
     arguments = parse_arguments()
-    with open(
-        Path(f"config/{arguments.algorithm}") / arguments.config
-    ) as configuration_file:
-        configuration = yaml.safe_load(configuration_file)
+    with open(Path("config") / arguments.config) as configuration_file:
+        full_configuration = yaml.safe_load(configuration_file)
+    configuration = full_configuration[arguments.algorithm]
+    environment_id = arguments.env_id
+    validate_environment(arguments.algorithm, environment_id)
 
     # Which hyperparameters to scan: the ones named on the command line, or all of them.
     available_names = list(configuration["values"])
@@ -322,20 +339,26 @@ def main() -> None:
             "WARNING: this is a large number of runs; consider scanning fewer hyperparameters with --scan."
         )
 
+    # One output folder per algorithm and environment, so that scans on different environments
+    # do not overwrite each other ("/" in ids such as "ALE/Pong-v5" is replaced).
     output_directory = (
-        Path(configuration["scan"]["output_directory"]) / arguments.algorithm
+        Path(full_configuration["output_directory"])
+        / arguments.algorithm
+        / environment_id.replace("/", "_")
     )
     output_directory.mkdir(parents=True, exist_ok=True)
 
     scores = run_scan(
         get_algorithm_class(arguments.algorithm),
+        environment_id,
         configuration,
         scanned_names,
         scanned_values,
     )
-    np.save(output_directory / "scores.npy", scores)
 
-    title = f"{arguments.algorithm.upper()} on {configuration['environment']['id']}: final mean episode return"
+    title = (
+        f"{arguments.algorithm.upper()} on {environment_id}: final mean episode return"
+    )
     image_path = output_directory / "scan_plot.png"
     if len(scanned_names) == 1:
         plot_bar_chart(scores, scanned_names, scanned_values, title, image_path)

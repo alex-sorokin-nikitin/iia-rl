@@ -1,0 +1,83 @@
+# Configuration for hyperparameter_scan.py.
+#
+# Per algorithm:
+#   environment : how the vectorized environment is created (the environment id is
+#                 given on the command line with --env-id)
+#   scan        : budget and scoring settings of every training run
+#   defaults    : value of every hyperparameter that is NOT being scanned
+#   values      : the (5) values tried for each scannable hyperparameter
+#
+# Keys under `defaults` and `values` are the constructor arguments of the algorithm (Stable-Baselines3 names).
+# (Write small numbers as 0.0001 and not 1e-4: YAML reads "1e-4" as a string.)
+
+output_directory: scan_results
+
+a2c:
+  environment:
+    number_of_environments: 16
+    vectorization_mode: async
+  scan:
+    total_timesteps: 100000
+    runs_per_grid_cell: 1
+    final_fraction_to_average: 0.1
+  defaults:
+    learning_rate: 0.0003
+    n_steps: 20
+    gamma: 0.99
+    gae_lambda: 0.95
+    policy_kwargs: {net_arch: [64, 64]}
+  values:
+    learning_rate: [0.0001, 0.0002, 0.0003, 0.0005, 0.0007]
+    n_steps: [5, 10, 20, 32, 64]
+    gamma: [0.99, 0.995, 0.997, 0.999, 0.9995]
+    gae_lambda: [0.90, 0.93, 0.95, 0.97, 0.99]
+
+ppo:
+  environment:
+    number_of_environments: 16
+    vectorization_mode: async
+  scan:
+    total_timesteps: 150000
+    runs_per_grid_cell: 1          # increase to average over several random initializations
+    final_fraction_to_average: 0.1 # score = mean return over the last fraction of the training logs
+  defaults:
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_range: 0.2
+    learning_rate: 0.0003
+    n_steps: 1024
+    batch_size: 512
+    n_epochs: 10
+    policy_kwargs: {net_arch: [64, 64]}
+  values:
+    gamma: [0.98, 0.99, 0.992, 0.995, 0.999]
+    gae_lambda: [0.90, 0.93, 0.95, 0.97, 0.99]
+    clip_range: [0.1, 0.15, 0.2, 0.25, 0.3]
+    learning_rate: [0.00005, 0.0001, 0.0002, 0.0003, 0.0005]
+    n_steps: [128, 256, 512, 1024, 2048]
+    batch_size: [256, 512, 1024, 2048, 4096]
+    n_epochs: [3, 5, 7, 10, 15]
+
+sac:
+  environment:
+    number_of_environments: 16
+    vectorization_mode: async
+  scan:
+    total_timesteps: 15000
+    runs_per_grid_cell: 1
+    final_fraction_to_average: 0.1
+  defaults:
+    gamma: 0.99
+    learning_rate: 0.0003
+    buffer_size: 2000000
+    batch_size: 512
+    tau: 0.005
+    learning_starts: 10000
+    policy_kwargs: {net_arch: [256, 256]}
+  values:
+    gamma: [0.98, 0.985, 0.99, 0.995, 0.999]
+    learning_rate: [0.00003, 0.0001, 0.0003, 0.0005, 0.001]
+    buffer_size: [500000, 1000000, 2000000, 3000000, 5000000]
+    batch_size: [128, 256, 512, 1024, 2048]
+    tau: [0.001, 0.002, 0.005, 0.01, 0.02]
+    learning_starts: [5000, 10000, 20000, 30000, 50000]

@@ -1,0 +1,18 @@
+environment:
+  id: HalfCheetah-v5
+  number_of_environments: 16     # parallel environments; one update uses steps_per_rollout * number_of_environments transitions
+  vectorization_mode: async      # "async" (one process per environment) or "sync"
+
+algorithm:
+  learning_rate: 0.0007
+  n_steps: 20 # Per environment.
+  gamma: 0.997
+  gae_lambda: 0.95
+  policy_kwargs: {net_arch: [64, 64]}   # convert to a tuple before passing to A2C
+
+training:
+  seed: 2026
+  total_timesteps: 2000000
+  reward_threshold: 1000
+  recent_episodes_window: 20     # episodes averaged for the logged return
+  checkpoint_path: config/a2c/checkpoint_cheetah.pt

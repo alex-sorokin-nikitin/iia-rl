@@ -2,6 +2,7 @@ import copy
 import os
 import time
 from abc import ABC, abstractmethod
+from pathlib import Path
 
 import gymnasium as gym
 import matplotlib.pyplot as plt
@@ -658,8 +659,13 @@ class A2C(Algorithm):
                 )
             else:
                 print(f"Mean return never reached {reward_threshold:g}.")
+        save_plot_path = Path(f"train_results/a2c/{self.environment.spec.id}")
+        save_plot_path.mkdir(parents=True, exist_ok=True)
         if live_plot is not None:
-            live_plot.finish(mean_episode_return_per_update, plot_path)
+            live_plot.finish(
+                mean_episode_return_per_update,
+                save_plot_path / plot_path,
+            )
         return mean_episode_return_per_update
 
     # --------------------------------------------------------------- save/load
@@ -1124,8 +1130,13 @@ class PPO(Algorithm):
                 )
             else:
                 print(f"Mean return never reached {reward_threshold:g}.")
+        save_plot_path = Path(f"train_results/ppo/{self.environment.spec.id}")
+        save_plot_path.mkdir(parents=True, exist_ok=True)
         if live_plot is not None:
-            live_plot.finish(mean_episode_return_per_update, plot_path)
+            live_plot.finish(
+                mean_episode_return_per_update,
+                save_plot_path / plot_path,
+            )
         return mean_episode_return_per_update
 
     # --------------------------------------------------------------- save/load
@@ -1614,8 +1625,13 @@ class SAC(Algorithm):
                 )
             else:
                 print(f"Mean return never reached {reward_threshold:g}.")
+        save_plot_path = Path(f"train_results/sac/{self.environment.spec.id}")
+        save_plot_path.mkdir(parents=True, exist_ok=True)
         if live_plot is not None:
-            live_plot.finish(mean_episode_return_per_step, plot_path)
+            live_plot.finish(
+                mean_episode_return_per_step,
+                save_plot_path / plot_path,
+            )
         return mean_episode_return_per_step
 
     # --------------------------------------------------------------- save/load

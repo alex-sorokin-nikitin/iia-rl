@@ -1,0 +1,20 @@
+environment:
+  id: InvertedDoublePendulum-v5
+  number_of_environments: 16
+  vectorization_mode: async      # "async" (one process per environment) or "sync"
+ 
+algorithm:
+  gamma: 0.995
+  learning_rate: 0.001
+  buffer_size: 2000000
+  batch_size: 512
+  tau: 0.005
+  learning_starts: 10000
+  policy_kwargs: {net_arch: [256, 256]}
+ 
+training:
+  seed: 2026
+  total_timesteps: 50000
+  reward_threshold: 500
+  recent_episodes_window: 20     # episodes averaged for the logged return
+  checkpoint_path: config/sac/checkpoint_pendulum.pt
