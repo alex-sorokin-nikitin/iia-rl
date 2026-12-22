@@ -371,7 +371,3 @@ pixi run python src/hpscan.py --algorithm ppo --env-id Humanoid-v5 --scan learni
 
 - **Atajos de pixi.** `pyproject.toml` define las tareas `train`, `test` y `hpscan` (`pixi run train ppo`), pero no aceptan los argumentos `--config` ni `--env-id`, que los scripts necesitan. Por eso en este README se usa siempre `pixi run python src/...`.
 - **Resultados.** Los entrenamientos dependen de la semilla (`seed: 2026` en las configuraciones), pero pueden variar ligeramente entre máquinas y versiones de las bibliotecas.
-
-## Licencia
-
-MIT No Attribution. Consulta el archivo [`LICENSE`](LICENSE).
